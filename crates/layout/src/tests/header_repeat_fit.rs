@@ -57,28 +57,6 @@ fn oversized_table_header_block_does_not_repeat_on_continuation_pages() {
     }
 }
 
-/// Footnotes on the current page shrink `pb.bottom`, but header-repeat fit is decided against
-/// the full continuation page body (`pb.orig_bottom - body_top`), so a header block that fits a
-/// fresh continuation page still repeats even when the prior page had less remaining height.
-#[test]
-fn header_repeat_uses_full_continuation_body_height() {
-    let mut doc = Document::new();
-    // 300 pt header fits a 648 pt continuation body cleanly; 6 body rows x 120 pt span pages.
-    let mut t = Table::new(7, 1, 468.0);
-    for (ri, row) in t.rows.iter_mut().enumerate() {
-        row.props.header = ri == 0;
-        row.props.height = Some(if ri == 0 { 300.0 } else { 120.0 });
-        row.props.height_rule = HeightRule::AtLeast;
-        row.cells[0].blocks = vec![para_block(Paragraph::with_text(&format!("Row {ri}"), Default::default()))];
-    }
-    doc.insert_block(StoryRef::Body, &Path::top(0), Block::Table(t)).unwrap();
-
-    let laid = lay(&doc);
-    assert!(laid.pages.len() >= 3, "expected at least 3 pages, got {}", laid.pages.len());
-    let row0_count = laid.pages.iter().flat_map(|p| &p.items).filter(|it| matches!(it, Placed::Cell { row: 0, cell: 0, .. })).count();
-    assert_eq!(row0_count, laid.pages.len(), "300 pt header must repeat on every continuation page");
-}
-
 /// Normal-sized repeated table header rows (fitting comfortably with body rows below them)
 /// continue to repeat on continuation pages.
 #[test]

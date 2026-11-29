@@ -3,8 +3,8 @@ use super::group::{add_object, group, ungroup};
 use super::picture::{adjust, adjust_media, clear_lum, crop, original_media, recolor, relook, remove_background, reset, shape_size, size};
 use super::select::{
     all_objects, alt_text, can_group, edit_obj, has_any_movable, has_any_shape, has_floating, has_group, has_movable, has_object, has_picture,
-    has_placeable, has_shape, has_shape_or_canvas, has_sizable, is_shape_or_canvas, obj_size, objects_list, selected, selected_or_text_box,
-    target_objects, with_float, with_floats_matching, with_movable_floats, with_obj,
+    has_placeable, has_shape, has_shape_or_canvas, has_sizable, is_shape_or_canvas, obj_size, objects_list, selected_or_text_box, target_objects,
+    with_float, with_floats_matching, with_movable_floats, with_obj,
 };
 use super::shape::{NO_TEXT_BOX, can_link, has_text_box, link_text_box, set_text_body, shape_effects, text_box_target};
 use super::{CmdError, CommandSpec, InlineObject, Pos, Rgb, Selection, Spin, TextVert, VAlign, Wrap, WrapText, json, p, sel_result};
@@ -300,7 +300,7 @@ pub fn specs() -> Vec<CommandSpec> {
             // immediately instead of sticking for the clamped offset.
             let pin = (!is_unclamped_view(s))
                 .then(|| {
-                    let (pos, obj) = selected(s)?;
+                    let (pos, obj) = selected_or_text_box(s)?;
                     let (_, _, float) = obj.frame()?;
                     if pos.story != wordcraft_doc::StoryRef::Body
                         || pos.path.depth() != 0

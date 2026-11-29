@@ -198,14 +198,9 @@ pub fn symbol_line(family: &str, resolved: &Resolved) -> Option<(f64, f64)> {
     (resolved.substituted || one_em(line_metrics(&resolved.face), resolved.face.upem)).then_some(m)
 }
 
-/// Line (ascent, descent) in em for a requested family when drawn in a substitute face whose own
-/// line height differs from Word's: symbol fonts (`symbol_line`), and Verdana when substituted with
-/// width-matched DejaVu Sans / Bitstream Vera Sans (whose hhea is 1.164 em vs Verdana's 1.215 em,
-/// 2059 / 430 per 2048).
-pub fn substituted_line(family: &str, resolved: &Resolved) -> Option<(f64, f64)> {
-    if let Some(m) = symbol_line(family, resolved) {
-        return Some(m);
-    }
+/// Line (ascent, descent) in em for Verdana when drawn in a substitute face whose own line height
+/// differs from Windows Word's Verdana (2059 / 430 per 2048 = 1.2153 em).
+pub fn verdana_line(family: &str, resolved: &Resolved) -> Option<(f64, f64)> {
     if resolved.substituted
         && family.split(';').map(str::trim).filter(|f| !f.is_empty()).any(|f| charset_base_family(f).eq_ignore_ascii_case("verdana"))
     {
@@ -751,20 +746,29 @@ fn hhea_line(ascender: i16, descender: i16, line_gap: i16) -> (f64, f64) {
     (f64::from(ascender) + f64::from(line_gap.max(0)), f64::from(descender).abs())
 }
 
-/// The line (ascent, descent) in units of an `upem` em that Word gives the classic PostScript
-/// families: their Windows counterparts' spacing, though Apple's own Times and Courier are one em
-/// tall (hhea 0.75 / -0.25, no gap). Measured in Word for Mac on synthetic documents (single
-/// spacing, 11 and 20 pt): Times lines lie exactly as far apart as Times New Roman's (hhea 1825 /
-/// -443, gap 87 per 2048), Courier's as Courier New's (1705 / -615, no gap). On Windows, Word
-/// draws a "Times" document in Times New Roman anyway.
+/// Line `(ascent, descent)` overrides in units of an `upem` em where Word's spacing differs from
+/// the installed face's own `hhea` table:
+/// - Classic PostScript families (`Times`, `Courier`): their Windows counterparts' spacing on all
+///   platforms, though Apple's own Times and Courier are one em tall (hhea 0.75 / -0.25, no gap).
+///   Measured in Word for Mac on synthetic documents (single spacing, 11 and 20 pt): Times lines
+///   lie exactly as far apart as Times New Roman's (hhea 1825 / -443, gap 87 per 2048), Courier's
+///   as Courier New's (1705 / -615, no gap). On Windows, Word draws a "Times" document in Times
+///   New Roman anyway.
+/// - `Roboto` on Windows: Word for Windows spaces Google Fonts Roboto by its `OS/2`
+///   `usWinAscent`/`usWinDescent` (1946 / 512 per 2048 = 1.2002 em), whereas its `hhea` is
+///   1900 / -500 (1.1719 em). On other targets (macOS, Linux, BSD, and `wasm32`, including the web
+///   app on Windows) Roboto keeps its `hhea` table (Word for Mac `ROBOTO_METRICS`), so a Roboto
+///   document can paginate differently in the Windows desktop app than in the web app or on other
+///   desktops.
 fn borrowed_line(family: &str, upem: f64) -> Option<(f64, f64)> {
+    borrowed_line_on(family, upem, cfg!(windows))
+}
+
+fn borrowed_line_on(family: &str, upem: f64, word_for_windows: bool) -> Option<(f64, f64)> {
     let (a, d) = match family.trim().to_ascii_lowercase().as_str() {
         "times" => hhea_line(1825, -443, 87),
         "courier" => hhea_line(1705, -615, 0),
-        // Google Fonts / Windows Roboto uses OS/2 usWinAscent/usWinDescent (1946 / 512 per 2048,
-        // 1.2002 em) in Word for Windows, whereas its hhea is 1900 / -500 (1.1719 em) and older
-        // Linux Android builds ship 2146 / 555 (1.3188 em).
-        "roboto" => (1946.0, 512.0),
+        "roboto" if word_for_windows => (1946.0, 512.0),
         _ => return None,
     };
     Some((a * upem / 2048.0, d * upem / 2048.0))
@@ -773,8 +777,8 @@ fn borrowed_line(family: &str, upem: f64) -> Option<(f64, f64)> {
 /// Line metrics for a face in font units: (ascent, descent), both positive, the way word
 /// processors measure single line spacing: the hhea values with the line gap above the ascent
 /// (Word puts the first baseline that far below the line top), falling back to OS/2
-/// usWinAscent/usWinDescent; Times and Courier borrow their Windows counterparts' (see
-/// [`borrowed_line`]).
+/// usWinAscent/usWinDescent; Times, Courier, and (on Windows) Roboto borrow Windows Word spacing
+/// (see [`borrowed_line`]).
 pub fn line_metrics(face: &crate::FontFace) -> (f64, f64) {
     static CACHE: OnceLock<Mutex<HashMap<u32, (f64, f64)>>> = OnceLock::new();
     let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
@@ -821,7 +825,7 @@ mod tests {
         assert_eq!(borrowed_line("Times", 2048.0), Some((1912.0, 443.0)));
         assert_eq!(borrowed_line(" times ", 1000.0), Some((1912.0 / 2.048, 443.0 / 2.048)));
         assert_eq!(borrowed_line("Courier", 2048.0), Some((1705.0, 615.0)));
-        // Only those two: the Windows fonts themselves, and other Mac fonts, keep their own.
+        // Other families (the Windows fonts themselves and other Mac fonts) keep their own.
         for family in ["Times New Roman", "Courier New", "Helvetica", "Hoefler Text", "Palatino", ""] {
             assert_eq!(borrowed_line(family, 2048.0), None, "{family}");
         }
@@ -1243,26 +1247,43 @@ mod tests {
             if db.has_family("DejaVu Sans") {
                 assert_eq!(resolved.face.family, "DejaVu Sans");
             }
-            assert_eq!(substituted_line("Verdana", &resolved), Some((2059.0 / 2048.0, 430.0 / 2048.0)));
-            assert_eq!(substituted_line("Verdana CE", &resolved), Some((2059.0 / 2048.0, 430.0 / 2048.0)));
+            assert_eq!(verdana_line("Verdana", &resolved), Some((2059.0 / 2048.0, 430.0 / 2048.0)));
+            assert_eq!(verdana_line("Verdana CE", &resolved), Some((2059.0 / 2048.0, 430.0 / 2048.0)));
         } else {
-            assert_eq!(substituted_line("Verdana", &resolved), None);
+            assert_eq!(verdana_line("Verdana", &resolved), None);
         }
         let arial = resolve("Arial", false, false);
-        assert_eq!(substituted_line("Arial", &arial), None);
+        assert_eq!(verdana_line("Arial", &arial), None);
     }
 
+    /// Roboto borrows Word for Windows `OS/2` spacing (`1946/512`) only when `word_for_windows` is
+    /// true; other targets (macOS, Linux, BSD, `wasm32`, including the web app on Windows) return
+    /// `None` from `borrowed_line_on` and use `hhea`.
     #[test]
-    fn roboto_takes_windows_word_line_metrics() {
-        assert_eq!(borrowed_line("Roboto", 2048.0), Some((1946.0, 512.0)));
-        assert_eq!(borrowed_line(" roboto ", 1000.0), Some((1946.0 / 2.048, 512.0 / 2.048)));
+    fn roboto_line_metrics_match_platform_word() {
+        assert_eq!(borrowed_line_on("Roboto", 2048.0, true), Some((1946.0, 512.0)));
+        assert_eq!(borrowed_line_on(" roboto ", 1000.0, true), Some((1946.0 / 2.048, 512.0 / 2.048)));
+        assert_eq!(borrowed_line_on("Roboto", 2048.0, false), None);
+        assert_eq!(borrowed_line_on(" roboto ", 1000.0, false), None);
+        assert_eq!(borrowed_line("Roboto", 2048.0), borrowed_line_on("Roboto", 2048.0, cfg!(windows)));
+
         let db = FontDb::global();
         if db.has_family("Roboto") {
             let r = resolve("Roboto", false, false);
             assert!(!r.substituted);
-            let (a, d) = line_metrics(&r.face);
-            let total = (a + d) / r.face.upem;
-            assert!((total - 2458.0 / 2048.0).abs() < 1e-6, "Roboto line height {total} != 1.2002 em");
+            if cfg!(windows) {
+                let (a, d) = line_metrics(&r.face);
+                let total = (a + d) / r.face.upem;
+                assert!((total - 2458.0 / 2048.0).abs() < 1e-6, "Roboto line height {total} != 1.2002 em");
+            } else if let Some(hhea) = r
+                .face
+                .skrifa()
+                .and_then(|f| f.hhea().ok())
+                .map(|h| hhea_line(h.ascender().to_i16(), h.descender().to_i16(), h.line_gap().to_i16()))
+                .filter(|m| m.0 > 0.0 && m.0 + m.1 <= r.face.upem * 2.0)
+            {
+                assert_eq!(line_metrics(&r.face), hhea);
+            }
         }
     }
 }

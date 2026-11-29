@@ -3556,13 +3556,21 @@ fn fixed_layout_table_cell_clips_overflowing_inline_image_in_pdf() {
         .expect("cell 1 placed");
     assert!(cell1.1, "overflowing inline image in fixed-layout cell must set clip=true");
     let opts = PdfOptions { compress: false, ..Default::default() };
-    let pdf = export_layout(&d, &lay, &opts).unwrap();
-    let text = String::from_utf8_lossy(&pdf);
-    let x0 = format!("{} ", cell1.0.x);
-    let x1 = format!("{} ", cell1.0.right());
-    assert!(
-        text.contains(&x0) && text.contains(&x1) && text.contains("\nW\nn"),
-        "expected cell clip path ({x0}..{x1}) before overflowing image draw in PDF stream"
+    let pdf_fixed = export_layout(&d, &lay, &opts).unwrap();
+    let clips_fixed = String::from_utf8_lossy(&pdf_fixed).matches("\nW\nn").count();
+
+    // Compare against the same table with fixed=false (no cell clip added for the overflowing image).
+    let mut d_auto = d.clone();
+    if let wordcraft_doc::Block::Table(tbl) = std::sync::Arc::make_mut(&mut d_auto.body[0]) {
+        tbl.props.fixed = false;
+    }
+    let lay_auto = wordcraft_layout::layout(&d_auto, &mut wordcraft_layout::LayoutCache::new(), &wordcraft_layout::LayoutOptions::default());
+    let pdf_auto = export_layout(&d_auto, &lay_auto, &opts).unwrap();
+    let clips_auto = String::from_utf8_lossy(&pdf_auto).matches("\nW\nn").count();
+    assert_eq!(
+        clips_fixed,
+        clips_auto + 1,
+        "expected exactly one added fixed-layout cell clip operator in PDF stream (fixed clips={clips_fixed}, auto clips={clips_auto})"
     );
 }
 

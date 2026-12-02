@@ -15587,9 +15587,9 @@ fn review_changes_and_accept_reject_cover_row_cell_ins_del_and_tbl_pr_ex_change(
     use wordcraft_doc::{Revision, RevisionKind, Table};
 
     let mut d = wordcraft_doc::Document::new();
-    d.revisions.push(Revision { kind: RevisionKind::Format, author: "Alice".into(), date: String::new(), move_name: None });
-    d.revisions.push(Revision { kind: RevisionKind::Delete, author: "Bob".into(), date: String::new(), move_name: None });
-    d.revisions.push(Revision { kind: RevisionKind::Insert, author: "Carol".into(), date: String::new(), move_name: None });
+    d.revisions.push(Revision { kind: RevisionKind::Format, author: "Alice".into(), date: String::new(), move_name: None, date_utc: None });
+    d.revisions.push(Revision { kind: RevisionKind::Delete, author: "Bob".into(), date: String::new(), move_name: None, date_utc: None });
+    d.revisions.push(Revision { kind: RevisionKind::Insert, author: "Carol".into(), date: String::new(), move_name: None, date_utc: None });
 
     let mut t = Table::new(2, 2, 200.0);
     t.rows[0].props.exceptions = Some(Box::new(TableProps {
@@ -15637,7 +15637,7 @@ fn ranged_reject_resolves_table_cells_before_earlier_paragraph_removal_shifts_bl
     use wordcraft_doc::{Block, CharProps, Paragraph, Revision, RevisionKind, Table};
 
     let mut d = wordcraft_doc::Document::new();
-    d.revisions.push(Revision { kind: RevisionKind::Insert, author: "Carol".into(), date: String::new(), move_name: None });
+    d.revisions.push(Revision { kind: RevisionKind::Insert, author: "Carol".into(), date: String::new(), move_name: None, date_utc: None });
 
     let p0 = Paragraph::with_text("Inserted para", CharProps { ins: Some(0), ..Default::default() });
     let p1 = Paragraph::with_text("Kept para", CharProps::default());
@@ -15700,7 +15700,7 @@ fn inserting_or_splitting_rows_and_cells_clears_inherited_revisions_and_dropping
     // Dropping a row that starts a vertical merge (via review.acceptAll or review.accept) promotes the row below to VMerge::Restart.
     for use_all in [false, true] {
         let mut d = wordcraft_doc::Document::new();
-        d.revisions.push(Revision { kind: RevisionKind::Delete, author: "Bob".into(), date: String::new(), move_name: None });
+        d.revisions.push(Revision { kind: RevisionKind::Delete, author: "Bob".into(), date: String::new(), move_name: None, date_utc: None });
         let mut mt = Table::new(3, 2, 200.0);
         mt.merge(0, 2, 0, 0);
         mt.rows[0].props.del = Some(0);
@@ -15760,8 +15760,8 @@ fn range_field_update_and_tracked_changes_preserved_on_open() {
     dp.insert_object(dp.len(), InlineObject::FieldEnd, &CharProps::default()).unwrap();
 
     let mut d2 = wordcraft_doc::Document::new();
-    d2.revisions.push(Revision { kind: RevisionKind::Insert, author: "Alice".into(), date: String::new(), move_name: None });
-    d2.revisions.push(Revision { kind: RevisionKind::Delete, author: "Bob".into(), date: String::new(), move_name: None });
+    d2.revisions.push(Revision { kind: RevisionKind::Insert, author: "Alice".into(), date: String::new(), move_name: None, date_utc: None });
+    d2.revisions.push(Revision { kind: RevisionKind::Delete, author: "Bob".into(), date: String::new(), move_name: None, date_utc: None });
     d2.body = vec![wordcraft_doc::para_block(dp)];
     crate::cmd::references::refresh_date_fields(&mut d2);
     let mut s2 = Session::new(d2);

@@ -906,10 +906,10 @@ fn relink_table_remaps_row_cell_ins_del_and_exceptions_fmt_change() {
     use crate::props::{PropChange, TableProps};
     use crate::{Revision, RevisionKind};
     let mut d = Document::new();
-    d.revisions.push(Revision { kind: RevisionKind::Insert, author: "Alice".into(), date: String::new(), move_name: None });
+    d.revisions.push(Revision { kind: RevisionKind::Insert, author: "Alice".into(), date: String::new(), move_name: None, date_utc: None });
 
     let mut other = Document::new();
-    other.revisions.push(Revision { kind: RevisionKind::Insert, author: "Bob".into(), date: String::new(), move_name: None });
+    other.revisions.push(Revision { kind: RevisionKind::Insert, author: "Bob".into(), date: String::new(), move_name: None, date_utc: None });
     let mut t = Table::new(1, 1, 200.0);
     t.rows[0].props.ins = Some(0);
     t.rows[0].props.del = Some(99);

@@ -301,6 +301,18 @@ impl PageSurfaces {
         let (_, fill) = frames.iter().min_by(|(a, _), (b, _)| away(a).total_cmp(&away(b)))?;
         fill.as_ref().and_then(|f| fill_over(f, page_bg.unwrap_or(Rgb::WHITE)))
     }
+
+    /// Effective enclosing surface of `story` at `pos` before falling back to `page_bg`: white for
+    /// comment stories (laid out on white balloon cards), or the owning text-box frame fill
+    /// composited over `page_bg`.
+    fn story_fill(&self, doc: &Document, story: StoryRef, pos: (f32, f32), page_bg: Option<Rgb>) -> Option<Rgb> {
+        if let StoryRef::Part(id) = story
+            && doc.parts.get(&id).is_some_and(|p| p.kind == wordcraft_doc::PartKind::Comment)
+        {
+            return Some(Rgb::WHITE);
+        }
+        self.box_fill(story, pos, page_bg)
+    }
 }
 
 fn cell_fills<'a>(items: impl IntoIterator<Item = &'a Placed>) -> CellFills {
@@ -606,7 +618,7 @@ fn item_in(ctx: &DisplayCtx<'_, '_>, it: &Placed, outer: Spin, out: &mut Vec<Dra
             let page_bg = opts.page_background(doc);
             let bg = surface
                 .fill
-                .or_else(|| surface.story.and_then(|s| surfaces.box_fill(s, ((*x0 + *x1) * 0.5, (*y0 + *y1) * 0.5), page_bg)))
+                .or_else(|| surface.story.and_then(|s| surfaces.story_fill(doc, s, ((*x0 + *x1) * 0.5, (*y0 + *y1) * 0.5), page_bg)))
                 .or(page_bg);
             let auto_color = text_color(&TextColor::Auto, bg);
             out.push(rule(*x0, *y0, *x1, *y1, border, auto_color, alpha));
@@ -651,8 +663,7 @@ fn item_in(ctx: &DisplayCtx<'_, '_>, it: &Placed, outer: Spin, out: &mut Vec<Dra
         Placed::Lines { story, path, para, l0, l1, x, y, turn } if turn.is_turned() => {
             let page_bg = opts.page_background(doc);
             let cell_bg = cell_fill(&surfaces.cell_fills, *story, &path.0);
-            let box_bg = surfaces.box_fill(*story, (*x, *y), page_bg);
-            let outer_bg = box_bg.or(page_bg);
+            let outer_bg = surfaces.story_fill(doc, *story, (*x, *y), page_bg).or(page_bg);
             let mut items = Vec::new();
             lines(
                 LineRender {
@@ -685,8 +696,7 @@ fn item_in(ctx: &DisplayCtx<'_, '_>, it: &Placed, outer: Spin, out: &mut Vec<Dra
         Placed::Lines { story, path, para, l0, l1, x, y, .. } => {
             let page_bg = opts.page_background(doc);
             let cell_bg = cell_fill(&surfaces.cell_fills, *story, &path.0);
-            let box_bg = surfaces.box_fill(*story, (*x, *y), page_bg);
-            let outer_bg = box_bg.or(page_bg);
+            let outer_bg = surfaces.story_fill(doc, *story, (*x, *y), page_bg).or(page_bg);
             lines(
                 LineRender {
                     doc,

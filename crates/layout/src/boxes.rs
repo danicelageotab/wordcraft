@@ -921,8 +921,9 @@ pub(crate) fn push_para(
         let bb = b.bottom.filter(|t| e.bottom > 0.0 && t.is_visible());
         let ty = tb.map_or(top, |t| y_own - t.space - t.width / 2.0);
         let by = bb.map_or(bottom, |t| y + h + t.space + t.width / 2.0);
+        // Open at the top where it goes on over the shared line.
         // A paragraph's own `w:pBdr` sits on the enclosing surface (cell, text box, or page),
-        // not inside the paragraph's own shading. Open at the top where it goes on over the shared line.
+        // not inside the paragraph's own shading.
         let surface = crate::RuleSurface { story: Some(story), fill: None };
         box_rules(items, (cl, ty, cr, by), [tb, bb, b.left, b.right], [e.joined[0] || shared, e.joined[1]], surface);
     }

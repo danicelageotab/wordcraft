@@ -597,7 +597,7 @@ fn draw_label_and_hyphen(ctx: &LineContext<'_, '_, '_>, out: &mut Vec<Draw>) {
         }
         for run in &label.runs {
             let Some(style) = ctx.pl.styles.get(run.style as usize) else { continue };
-            let color = del_color.unwrap_or_else(|| ctx.ink(&style.rc.color, style.rc.highlight.or(style.rc.shading)));
+            let color = del_color.unwrap_or_else(|| ctx.ink(&style.rc.color, None));
             // Each deleted character shows as #.
             let hash = (del_mark == Some(DeleteMark::Hash)).then(|| style.face.glyph_for('#'));
             out.push(Draw::Glyphs {
@@ -650,7 +650,7 @@ fn draw_hyphen(ctx: &LineContext<'_, '_, '_>, out: &mut Vec<Draw>) {
             face: style.face,
             size: style.size,
             glyphs: vec![(glyph, hx, ctx.base - style.shift)],
-            color: ctx.ink(&style.rc.color, style.rc.highlight.or(style.rc.shading)),
+            color: ctx.ink(&style.rc.color, None),
             alpha: ctx.alpha,
             synth_bold: style.synth_bold,
             synth_italic: style.synth_italic,

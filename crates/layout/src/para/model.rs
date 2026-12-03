@@ -34,8 +34,8 @@ impl<'a> SymbolRun<'a> {
         let u = wordcraft_doc::symbol_fonts::symbol_char(self.family, c).unwrap_or(c);
         // Common symbol-font bullets, arrows, boxes and check marks have widely covered
         // look-alikes: use the first covered one when no loaded or system face has `u`.
-        // Also applies when an exporter (e.g. Google Docs) writes the mapped Unicode code point
-        // directly inside a Wingdings/Symbol run.
+        // Also applies when an exporter writes the mapped Unicode code point directly inside a
+        // Wingdings/Symbol run.
         let alts: &[char] = match u {
             '\u{26AB}' | '\u{2B24}' => &['\u{25CF}'],
             '\u{25FC}' | '\u{25FE}' | '\u{2B1B}' => &['\u{25A0}'],

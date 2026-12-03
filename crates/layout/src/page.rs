@@ -86,12 +86,11 @@ pub(crate) struct PageBuilder<'a> {
     pub(crate) sect_beneath: bool,
     /// ... and so do the current page's (set as the page starts).
     pub(crate) beneath: bool,
-    /// Resolved bottom of the body on pages being started (above the footer, or the bottom
-    /// margin when no footer pushes it up or an oversized footer falls back to the margin).
-    pub(crate) body_bottom: f32,
     /// How low the last line's leading may reach on the current page: the bottom margin, or the
     /// top of a footer reaching above it (set as the page starts, from that page's footer).
     pub(crate) leading_floor: f32,
+    /// Resolved body bounds for the pages being started, including their leading floor.
+    pub(crate) body_bounds: BodyBounds,
     /// The wrap areas pages start with ([`EarlyFloats`]) ...
     pub(crate) early: &'a EarlyFloats,
     /// ... and how many of the current page's `excl` they are (its first ones).
@@ -368,10 +367,8 @@ impl PageBuilder<'_> {
         let s = self.sect;
         self.number = self.restart_at.take().unwrap_or_else(|| self.number.saturating_add(1));
         let (w, h) = if self.web { (s.page_w, f32::MAX / 4.0) } else { (s.page_w, s.page_h) };
-        let bottom = self.body_bottom;
-        // Word permits line leading into a footer at the resolved body edge. ODF's
-        // explicit footer gap keeps the leading floor beyond that edge.
-        self.leading_floor = (bottom + band_gap(s.footer_gap)).min(s.page_h - s.margin_bottom);
+        let bottom = self.body_bounds.bottom;
+        self.leading_floor = self.body_bounds.leading_floor;
         let body = Rect::new(s.margin_left + s.gutter, body_top, s.text_width(), (bottom - body_top).max(36.0));
         let mut decor = Vec::new();
         if !self.web {
@@ -473,7 +470,7 @@ impl PageBuilder<'_> {
         } else if self.web {
             f32::MAX / 8.0 - body_top
         } else {
-            self.body_bottom - self.stack_h(&self.carry) - body_top
+            self.body_bounds.bottom - self.stack_h(&self.carry) - body_top
         }
     }
     /// The bottom of the columns without balancing: above the footnotes.
@@ -541,33 +538,43 @@ pub(crate) fn item_bottom(y: f32, para: &ParaLayout, l0: usize, l1: usize) -> Op
     Some(y + l.top + l.height - f.top)
 }
 
-fn band_gap(gap: f32) -> f32 {
-    if gap.is_finite() { gap.clamp(0.0, 1584.0) } else { 0.0 }
-}
-
 /// Minimum vertical room kept for body text when a header and footer together would otherwise
 /// squeeze the body into an unusable sliver (1 inch, capped to the section's margin-to-margin
 /// body height on tiny pages).
 const MIN_BODY_HEIGHT: f32 = 72.0;
 
-/// Resolve `(body_top, body_bottom)` jointly from a section's margins, raw header bottom
+#[derive(Clone, Copy)]
+pub(crate) struct BodyBounds {
+    pub(crate) top: f32,
+    bottom: f32,
+    leading_floor: f32,
+}
+
+impl BodyBounds {
+    pub(crate) fn margins(sect: &SectionProps) -> Self {
+        let bottom = sect.page_h - sect.margin_bottom;
+        Self { top: sect.margin_top, bottom, leading_floor: bottom }
+    }
+}
+
+/// Resolve body bounds jointly from a section's margins, raw header bottom
 /// (`sect.header + h`), and raw footer top (`foot_top`).
 ///
 /// Word grows the header downward and footer upward past the margins, but full-page background
 /// graphics or embedded objects in headers/footers must not collapse the body into a sliver or
 /// push it off the page, and a combined tall header + tall footer is resolved symmetrically so
 /// neither band arbitrarily wins and body text does not draw over a non-oversized footer.
-pub(crate) fn resolve_body_bounds(sect: &SectionProps, header_bottom: Option<f32>, foot_top: Option<f32>) -> (f32, f32) {
-    let margin_top = sect.margin_top;
-    let margin_bottom = sect.page_h - sect.margin_bottom;
+pub(crate) fn resolve_body_bounds(sect: &SectionProps, header_bottom: Option<f32>, foot_top: Option<f32>) -> BodyBounds {
+    let margins = BodyBounds::margins(sect);
+    let (margin_top, margin_bottom) = (margins.top, margins.bottom);
     let margin_body = (margin_bottom - margin_top).max(0.0);
     if margin_body <= 0.0 {
-        return (margin_top, margin_bottom);
+        return margins;
     }
     // Word starts the body right below a header / above a footer that reaches past the margin,
     // no gap; ODF keeps the header/footer spacing.
-    let header_gap = band_gap(sect.header_gap);
-    let footer_gap = band_gap(sect.footer_gap);
+    let header_gap = if sect.header_gap.is_finite() { sect.header_gap.clamp(0.0, 1584.0) } else { 0.0 };
+    let footer_gap = if sect.footer_gap.is_finite() { sect.footer_gap.clamp(0.0, 1584.0) } else { 0.0 };
 
     let min_body = MIN_BODY_HEIGHT.min(margin_body);
 
@@ -578,7 +585,8 @@ pub(crate) fn resolve_body_bounds(sect: &SectionProps, header_bottom: Option<f32
         let edge = margin_top.max(hb + header_gap);
         if margin_bottom - edge < min_body { margin_top } else { edge }
     });
-    let mut bottom = foot_top.filter(|v| v.is_finite()).map_or(margin_bottom, |ft| {
+    let foot_top = foot_top.filter(|v| v.is_finite());
+    let mut bottom = foot_top.map_or(margin_bottom, |ft| {
         let edge = margin_bottom.min(ft - footer_gap);
         if edge - margin_top < min_body { margin_bottom } else { edge }
     });
@@ -605,7 +613,10 @@ pub(crate) fn resolve_body_bounds(sect: &SectionProps, header_bottom: Option<f32
             }
         }
     }
-    (top, bottom)
+    // Allow Word's last-line leading into the footer only when that footer sets the bound.
+    // A gap before an ODF footer still keeps the line's leading out of the reserved space.
+    let leading_floor = if bottom < margin_bottom { margin_bottom.min(foot_top.unwrap_or(margin_bottom)) } else { margin_bottom };
+    BodyBounds { top, bottom, leading_floor }
 }
 
 /// Where the header ends on the page (`sect.header + h`), or `None` when the section has no header.

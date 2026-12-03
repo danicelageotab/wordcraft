@@ -1335,7 +1335,7 @@ fn combined_header_and_footer_bounds_resolve_symmetrically_without_overlap() {
 fn wingdings_symbol_lookalikes_avoid_missing_glyphs() {
     crate::test_fonts();
     // Legacy Wingdings PUA codes (arrowhead, arrows, squares, diamond, checked/crossed boxes) +
-    // direct Unicode inside a Wingdings/Symbol run (as Google Docs exports).
+    // direct Unicode inside a Wingdings/Symbol run (as some exporters emit).
     let mut d = Document::from_text("\u{F0D8}\u{F0E8}\u{F071}\u{F06F}\u{F0A8}\u{F076}\u{F0FD}\u{F0FE}\u{2611}\u{2612}\u{1F86A}\u{2217}");
     let len = d.para(StoryRef::Body, &Path::top(0)).unwrap().len();
     let sym_start = len - '\u{2217}'.len_utf8();

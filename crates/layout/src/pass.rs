@@ -9,7 +9,7 @@ use super::headers::{
     HfLinks, bookmark_names, bookmark_pages, headers_footers, headers_footers_refer_to_pages, marks_key, mirror_even_pages, section_side,
 };
 use super::notes::{MAX_NOTE_PAGES, NoteSeps, note_info, place_endnotes};
-use super::page::{PageBuilder, foot_top_for, header_bottom_for, item_bottom, resolve_body_bounds};
+use super::page::{BodyBounds, PageBuilder, foot_top_for, header_bottom_for, item_bottom, resolve_body_bounds};
 use super::placed::Placed;
 use super::table_flow::place_table;
 use super::{
@@ -33,13 +33,11 @@ impl Mode {
     }
 }
 
-/// Where a section's pages start and end: the body below the headers (on the first page, and on
-/// the others) and the foot above the footers.
+/// Where a section's pages start and end: the body top and bottom resolved against headers and
+/// footers (on the first page, and on the others).
 struct Tops {
-    body: f32,
-    body_bottom: f32,
-    first: f32,
-    first_bottom: f32,
+    body: BodyBounds,
+    first: BodyBounds,
 }
 
 /// A section being laid out: its index, its properties as laid out (turned for vertical text),
@@ -233,7 +231,7 @@ fn new_page_builder<'p>(
         col_break_page: None,
         sect_beneath: false,
         beneath: false,
-        body_bottom: sect.page_h - sect.margin_bottom,
+        body_bounds: BodyBounds::margins(sect),
         leading_floor: 0.0,
         early,
         seeded: 0,
@@ -276,8 +274,8 @@ fn turned_sections(ctx: &mut Ctx, sections: &[(usize, &SectionProps)], web: bool
             (!web && s.text_direction.is_turned()).then(|| {
                 ctx.fields.page_format = s.page_num_format;
                 let hb = header_bottom_for(ctx, s, s.headers.default);
-                let (top, _) = resolve_body_bounds(s, hb, None);
-                vertical::unturned_sect(s, top)
+                let bounds = resolve_body_bounds(s, hb, None);
+                vertical::unturned_sect(s, bounds.top)
             })
         })
         .collect()
@@ -292,20 +290,20 @@ fn section_tops(ctx: &mut Ctx, hf: &HfLinks, (si, sect): (usize, &SectionProps),
     let hb = |i: Option<u32>| hf.defining_width(false, si, i);
     let fb = |i: Option<u32>| hf.defining_width(true, si, i);
     if fixed {
-        let bottom = sect.page_h - sect.margin_bottom;
-        return Tops { body: sect.margin_top, body_bottom: bottom, first: sect.margin_top, first_bottom: bottom };
+        let margins = BodyBounds::margins(sect);
+        return Tops { body: margins, first: margins };
     }
     let def_hb = with_pct_base(ctx, hb(heads.default), |c| header_bottom_for(c, sect, heads.default));
     let def_ft = with_pct_base(ctx, fb(feet.default), |c| foot_top_for(c, sect, feet.default));
-    let (body, body_bottom) = resolve_body_bounds(sect, def_hb, def_ft);
-    let (first, first_bottom) = if !sect.title_page {
-        (body, body_bottom)
+    let body = resolve_body_bounds(sect, def_hb, def_ft);
+    let first = if !sect.title_page {
+        body
     } else {
         let first_hb = with_pct_base(ctx, hb(heads.first), |c| header_bottom_for(c, sect, heads.first));
         let first_ft = with_pct_base(ctx, fb(feet.first), |c| foot_top_for(c, sect, feet.first));
         resolve_body_bounds(sect, first_hb, first_ft)
     };
-    Tops { body, body_bottom, first, first_bottom }
+    Tops { body, first }
 }
 
 /// Set up the walk state for a section before its header and footer room is measured: no grid yet
@@ -350,9 +348,9 @@ fn end_previous_section<'p>(ctx: &mut Ctx, pb: &mut PageBuilder<'p>, hf: &HfLink
     let (ph, pf) = (hf.heads.set(si - 1), hf.feet.set(si - 1));
     let hb = header_bottom_for(ctx, prev, ph.default);
     let ft = foot_top_for(ctx, prev, pf.default);
-    let (top, bottom) = resolve_body_bounds(prev, hb, ft);
-    pb.body_bottom = bottom;
-    pb.new_page(block, top);
+    let bounds = resolve_body_bounds(prev, hb, ft);
+    pb.body_bounds = bounds;
+    pb.new_page(block, bounds.top);
 }
 
 /// Start the section on a new page, after the blank one that puts it on the right side if any.
@@ -373,8 +371,8 @@ fn start_section_page<'p>(ctx: &mut Ctx, pb: &mut PageBuilder<'p>, hf: &HfLinks<
     if restart.is_some() {
         pb.restart_at = restart;
     }
-    pb.body_bottom = sec.tops.first_bottom;
-    pb.new_page(block, sec.tops.first);
+    pb.body_bounds = sec.tops.first;
+    pb.new_page(block, sec.tops.first.top);
 }
 
 /// Continuous: new column layout below the current text (its tallest column).
@@ -628,10 +626,10 @@ pub(crate) fn layout_pass(
             continue_page(&mut pb, sect, block);
         }
         prev_turn = turn;
-        pb.body_bottom = sec.tops.body_bottom;
+        pb.body_bounds = sec.tops.body;
         let last = (*end).min(doc.body.len().saturating_sub(1));
         let balance = prepare_section_end(&mut pb, sections, (si, mode.web));
-        let (next, discarded) = place_section_blocks(&mut ctx, &mut pb, &outline, (block, last), (balance, sec.tops.body));
+        let (next, discarded) = place_section_blocks(&mut ctx, &mut pb, &outline, (block, last), (balance, sec.tops.body.top));
         (block, boxes_discarded) = (next, boxes_discarded + discarded);
         section_endnotes(&mut ctx, &mut pb, &mut endnotes, (sect, si, block));
     }

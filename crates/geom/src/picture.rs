@@ -153,9 +153,9 @@ fn codec_to_dynamic(img: CodecImage) -> Result<DynamicImage, Refusal> {
                     .map(DynamicImage::ImageRgba8)
                     .ok_or_else(|| Refusal::Broken("decoded image buffer size mismatch".into()));
             }
-            // CMYK/YCCK JPEGs and CMYK/Lab TIFFs convert to RGBA8 in bounded bands below;
-            // returning Rgba8 also prevents PDF export from passing raw 4-channel JPEG bytes
-            // through as RGB/Gray.
+            // CMYK/YCCK JPEGs and CMYK/Lab TIFFs previously fell through to Refusal::Broken;
+            // convert them to RGBA8 in bounded bands below so raster, strict, and PDF export
+            // draw them (PDF embeds converted RGBA as Flate rather than skipping them).
             ChannelLayout::Cmyk | ChannelLayout::CmykA | ChannelLayout::Lab | ChannelLayout::LabA => {}
         }
     }
@@ -1414,7 +1414,7 @@ mod tests {
             }
         }
         let cmyk_img = CodecImage::from_u8(8, 8, ChannelLayout::Cmyk, cmyk_px).unwrap();
-        // Direct conversion via codec_to_dynamic returns Rgba8 (not Broken), avoiding PDF RGB JPEG passthrough.
+        // Direct conversion via codec_to_dynamic returns Rgba8 (previously Refusal::Broken).
         let dyn_img = codec_to_dynamic(cmyk_img.clone()).unwrap();
         assert_eq!(dyn_img.color(), image::ColorType::Rgba8);
         assert_eq!(dyn_img.to_rgba8().get_pixel(0, 0).0, [0, 255, 255, 255]);

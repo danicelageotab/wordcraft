@@ -76,7 +76,45 @@ pub(super) fn reply(s: &mut Session, v: &Value) -> CmdResult {
             ..Default::default()
         },
     );
+    // The reply covers its parent's text, its markers just after the parent's, as Word writes a
+    // reply; saved without a range and a reference, other readers drop it.
+    if let Some((start, end)) = anchor_ends(s, parent) {
+        let props = Default::default();
+        // An insertion moves what follows it in its paragraph: the later place goes first.
+        let start_first = start.story == end.story && start.path == end.path && start.off > end.off;
+        if start_first {
+            s.doc.insert_object(&start, InlineObject::CommentStart { id }, &props)?;
+        }
+        s.doc.insert_object(&end, InlineObject::CommentEnd { id }, &props)?;
+        if !start_first {
+            s.doc.insert_object(&start, InlineObject::CommentStart { id }, &props)?;
+        }
+    }
     Ok(json!({"id": id}))
+}
+
+/// The places just after comment `id`'s start and end markers, when it has both (a comment from
+/// a file may have none).
+fn anchor_ends(s: &Session, id: u32) -> Option<(Pos, Pos)> {
+    let (mut start, mut end) = (None, None);
+    let stories = std::iter::once(StoryRef::Body).chain(s.doc.parts.keys().map(|k| StoryRef::Part(*k)));
+    for story in stories {
+        for path in s.doc.para_paths(story) {
+            let Some(p) = s.doc.para(story, &path) else { continue };
+            for o in p.object_offsets() {
+                let after = || Some(Pos { story, path: path.clone(), off: o + wordcraft_doc::para::OBJ.len_utf8() });
+                match p.object_at(o) {
+                    Some(InlineObject::CommentStart { id: x }) if *x == id && start.is_none() => start = after(),
+                    Some(InlineObject::CommentEnd { id: x }) if *x == id && end.is_none() => end = after(),
+                    _ => {}
+                }
+            }
+            if start.is_some() && end.is_some() {
+                return start.zip(end);
+            }
+        }
+    }
+    None
 }
 
 /// An id no comment has: one past the largest, or the lowest free one once a file used `u32::MAX`.

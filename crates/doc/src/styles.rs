@@ -6,8 +6,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 use crate::props::{
-    Align, Border, BorderStyle, Borders, CharProps, LineSpacing, ParaProps, PropChange, Rgb, TabAlign, TabLeader, TabStop, TableLook, TextColor,
-    Underline, VAlign,
+    Align, Border, BorderStyle, Borders, CharProps, LineSpacing, ParaProps, PropChange, Rgb, RowProps, TabAlign, TabLeader, TabStop, TableLook,
+    TextColor, Underline, VAlign,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
@@ -110,6 +110,10 @@ pub struct TableStyleParts {
     /// parts through [`TableStyleParts::part`] / [`TableStyleParts::set_part`].
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub regions: BTreeMap<TablePart, PartFormat>,
+    /// The style's row properties (`w:trPr`): can't split, header row, height, alignment… `None`
+    /// when the style sets none. Kept for saving; layout doesn't apply them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub row: Option<RowProps>,
 }
 
 /// A conditional formatting part of a table style (`w:tblStylePr/@w:type`, ECMA-376 §17.7.6).

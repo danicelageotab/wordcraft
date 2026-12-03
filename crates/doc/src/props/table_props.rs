@@ -245,6 +245,17 @@ pub struct RowProps {
     pub grid_after: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub w_after: Option<f32>,
+    /// The row's alignment in the text column (`w:trPr/w:jc`). Read and saved; layout doesn't
+    /// use it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub align: Option<Align>,
+    /// The row is hidden (`w:trPr/w:hidden`). Read and saved; layout doesn't use it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
+    /// Spacing between the row's cells, points (`w:trPr/w:tblCellSpacing`). Read and saved;
+    /// layout doesn't use it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cell_spacing: Option<f32>,
     /// Tracked formatting change (`w:trPrChange`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fmt_change: Option<Box<PropChange<RowProps>>>,

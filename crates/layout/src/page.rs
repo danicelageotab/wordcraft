@@ -89,6 +89,9 @@ pub(crate) struct PageBuilder<'a> {
     /// Resolved bottom of the body on pages being started (above the footer, or the bottom
     /// margin when no footer pushes it up or an oversized footer falls back to the margin).
     pub(crate) body_bottom: f32,
+    /// How low the last line's leading may reach on the current page: the bottom margin, or the
+    /// top of a footer reaching above it (set as the page starts, from that page's footer).
+    pub(crate) leading_floor: f32,
     /// The wrap areas pages start with ([`EarlyFloats`]) ...
     pub(crate) early: &'a EarlyFloats,
     /// ... and how many of the current page's `excl` they are (its first ones).
@@ -366,6 +369,9 @@ impl PageBuilder<'_> {
         self.number = self.restart_at.take().unwrap_or_else(|| self.number.saturating_add(1));
         let (w, h) = if self.web { (s.page_w, f32::MAX / 4.0) } else { (s.page_w, s.page_h) };
         let bottom = self.body_bottom;
+        // Word permits line leading into a footer at the resolved body edge. ODF's
+        // explicit footer gap keeps the leading floor beyond that edge.
+        self.leading_floor = (bottom + band_gap(s.footer_gap)).min(s.page_h - s.margin_bottom);
         let body = Rect::new(s.margin_left + s.gutter, body_top, s.text_width(), (bottom - body_top).max(36.0));
         let mut decor = Vec::new();
         if !self.web {
@@ -451,6 +457,13 @@ impl PageBuilder<'_> {
             self.bottom = self.bottom.min(self.top + h);
         }
     }
+    /// Whether the body ends at the bottom margin, or at the top of a footer that reaches above
+    /// it: the page's last multiple-spaced line may leave its leading there (see `fit_height`).
+    /// Word lets it run past the footer's top as into the margin, whatever the footer holds (a
+    /// page number, several lines of text, an empty paragraph): only the text has to end above it.
+    pub(crate) fn at_margin(&self) -> bool {
+        self.bottom >= self.leading_floor - 0.01
+    }
     /// The room for text in the next column, or on the page [`Self::advance`] starts after the
     /// last: there, below its body top (`body_top`) and above its footer and the notes carried
     /// onto it (#3907 CodeRabbit: a different first page's header or footer doesn't shrink it).
@@ -528,6 +541,10 @@ pub(crate) fn item_bottom(y: f32, para: &ParaLayout, l0: usize, l1: usize) -> Op
     Some(y + l.top + l.height - f.top)
 }
 
+fn band_gap(gap: f32) -> f32 {
+    if gap.is_finite() { gap.clamp(0.0, 1584.0) } else { 0.0 }
+}
+
 /// Minimum vertical room kept for body text when a header and footer together would otherwise
 /// squeeze the body into an unusable sliver (1 inch, capped to the section's margin-to-margin
 /// body height on tiny pages).
@@ -549,8 +566,8 @@ pub(crate) fn resolve_body_bounds(sect: &SectionProps, header_bottom: Option<f32
     }
     // Word starts the body right below a header / above a footer that reaches past the margin,
     // no gap; ODF keeps the header/footer spacing.
-    let header_gap = if sect.header_gap.is_finite() { sect.header_gap.clamp(0.0, 1584.0) } else { 0.0 };
-    let footer_gap = if sect.footer_gap.is_finite() { sect.footer_gap.clamp(0.0, 1584.0) } else { 0.0 };
+    let header_gap = band_gap(sect.header_gap);
+    let footer_gap = band_gap(sect.footer_gap);
 
     let min_body = MIN_BODY_HEIGHT.min(margin_body);
 

@@ -1064,7 +1064,7 @@ fn deleting_a_comment_deletes_replies_to_replies() {
     s.run("edit.undo", &json!({})).unwrap();
     assert_eq!(s.doc.comments.keys().map(|k| u64::from(*k)).collect::<Vec<_>>(), vec![root, reply, nested]);
     assert_eq!(parts(&s), before);
-    assert_eq!(anchors(&s).len(), 2);
+    assert_eq!(anchors(&s).len(), 6, "each comment and reply has its start and end");
 }
 
 /// Resolving from the root, the caret or a nested reply changes the whole discussion in one
@@ -1190,7 +1190,7 @@ fn delete_all_resolved_comments_keeps_the_open_ones() {
 
     s.run("edit.undo", &json!({})).unwrap();
     assert_eq!(s.doc.comments.len(), 4);
-    assert_eq!(anchors(&s).len(), 6);
+    assert_eq!(anchors(&s).len(), 8);
 }
 
 /// #7818: with nothing resolved, Delete All Resolved Comments leaves every comment.
@@ -1201,7 +1201,7 @@ fn delete_all_resolved_comments_without_resolved_ones_keeps_all() {
     let out = s.run("review.deleteComment", &json!({"resolved": true})).unwrap();
     assert_eq!(out["deleted"], json!([]));
     assert_eq!(s.doc.comments.len(), 4);
-    assert_eq!(anchors(&s).len(), 6);
+    assert_eq!(anchors(&s).len(), 8);
 }
 
 /// #7818: Review › Delete › Delete All Comments in Document deletes every comment, reply and
@@ -1215,6 +1215,106 @@ fn delete_all_comments_in_document_deletes_every_comment() {
     assert!(s.doc.comments.is_empty());
     assert!(s.doc.parts.is_empty(), "no comment text is left: {:?}", s.doc.parts.keys());
     assert!(anchors(&s).is_empty());
+}
+
+/// A Word document with one comment on "Receiving Party" (`w:commentRangeStart`/`End`, a
+/// `w:commentReference`, and the comment's `commentsExtended`/`commentsIds` entries).
+fn one_comment_docx() -> Vec<u8> {
+    let w = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+    let w14 = "http://schemas.microsoft.com/office/word/2010/wordml";
+    let ct = "application/vnd.openxmlformats-officedocument.wordprocessingml";
+    let parts = [
+        (
+            "[Content_Types].xml",
+            format!(
+                r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="{ct}.document.main+xml"/><Override PartName="/word/comments.xml" ContentType="{ct}.comments+xml"/><Override PartName="/word/commentsExtended.xml" ContentType="{ct}.commentsExtended+xml"/><Override PartName="/word/commentsIds.xml" ContentType="{ct}.commentsIds+xml"/></Types>"#
+            ),
+        ),
+        (
+            "_rels/.rels",
+            r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#.to_string(),
+        ),
+        (
+            "word/_rels/document.xml.rels",
+            r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId10" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments" Target="comments.xml"/><Relationship Id="rId11" Type="http://schemas.microsoft.com/office/2011/relationships/commentsExtended" Target="commentsExtended.xml"/><Relationship Id="rId12" Type="http://schemas.microsoft.com/office/2016/09/relationships/commentsIds" Target="commentsIds.xml"/></Relationships>"#.to_string(),
+        ),
+        (
+            "word/document.xml",
+            format!(
+                r#"<w:document xmlns:w="{w}"><w:body><w:p><w:r><w:t xml:space="preserve">The </w:t></w:r><w:commentRangeStart w:id="0"/><w:r><w:t>Receiving Party</w:t></w:r><w:commentRangeEnd w:id="0"/><w:r><w:commentReference w:id="0"/></w:r><w:r><w:t xml:space="preserve"> shall hold it in confidence.</w:t></w:r></w:p><w:sectPr/></w:body></w:document>"#
+            ),
+        ),
+        (
+            "word/comments.xml",
+            format!(
+                r#"<w:comments xmlns:w="{w}" xmlns:w14="{w14}"><w:comment w:id="0" w:author="Partner Counsel" w:date="2026-12-01T10:00:00Z" w:initials="PC"><w:p w14:paraId="10000001" w14:textId="77777777"><w:r><w:t>Please define Receiving Party.</w:t></w:r></w:p></w:comment></w:comments>"#
+            ),
+        ),
+        (
+            "word/commentsExtended.xml",
+            r#"<w15:commentsEx xmlns:w15="http://schemas.microsoft.com/office/word/2012/wordml"><w15:commentEx w15:paraId="10000001" w15:done="0"/></w15:commentsEx>"#.to_string(),
+        ),
+        (
+            "word/commentsIds.xml",
+            r#"<w16cid:commentsIds xmlns:w16cid="http://schemas.microsoft.com/office/word/2016/wordml/cid"><w16cid:commentId w16cid:paraId="10000001" w16cid:durableId="2A000001"/></w16cid:commentsIds>"#.to_string(),
+        ),
+    ];
+    let mut zw = craft_zip::Writer::new();
+    for (name, xml) in parts {
+        zw.add(name, xml.as_bytes(), craft_zip::Compression::Deflated).unwrap();
+    }
+    zw.finish().unwrap()
+}
+
+/// The `w:id` of each `<tag ` in `xml`, in order.
+fn ids_of(xml: &str, tag: &str) -> Vec<String> {
+    xml.split(&format!("<{tag} ")).skip(1).filter_map(|s| s.split("w:id=\"").nth(1)?.split('"').next().map(str::to_string)).collect()
+}
+
+/// A reply made here is anchored where its parent is, so a saved file carries its range and
+/// reference (other readers drop a reply without them), threaded under the parent; one Undo
+/// takes the reply and its anchors away.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_reply_is_saved_with_its_parents_range_and_a_reference() {
+    let mut s = Session::new(wordcraft_docx::read(&one_comment_docx()).unwrap());
+    s.view.proofing = false;
+    let parent = *s.doc.comments.keys().next().unwrap();
+    s.run("review.reply", &json!({"id": parent, "text": "Agree, see clause 1."})).unwrap();
+    let dir = std::env::temp_dir().join(format!("wordcraft-reply-anchor-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("reply.docx");
+    s.run("file.save", &json!({"path": path.to_string_lossy()})).unwrap();
+    let bytes = std::fs::read(&path).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut z = craft_zip::Archive::open(&bytes, craft_zip::Limits { max_entries: 10_000, max_total_bytes: 64 << 20 }).unwrap();
+    let mut part = |name: &str| String::from_utf8(z.read(name, 16 << 20).unwrap().unwrap()).unwrap();
+    let (doc, comments, extended) = (part("word/document.xml"), part("word/comments.xml"), part("word/commentsExtended.xml"));
+
+    // Both comments have a range and a reference; the reply's range sits inside the parent's
+    // markers: its start after the parent's, its end after the parent's end.
+    let starts = ids_of(&doc, "w:commentRangeStart");
+    assert_eq!(starts.len(), 2, "{doc}");
+    assert_eq!(ids_of(&doc, "w:commentRangeEnd"), starts, "{doc}");
+    assert_eq!(ids_of(&doc, "w:commentReference"), starts, "{doc}");
+    let reply_id = &starts[1];
+    let reply_xml = comments.split("<w:comment ").find(|c| c.contains(&format!("w:id=\"{reply_id}\""))).unwrap();
+    assert!(reply_xml.contains("Agree, see clause 1."), "the second range is the reply's: {comments}");
+    let at = |needle: String| doc.find(&needle).unwrap_or_else(|| panic!("{needle} missing: {doc}"));
+    let parent_id = &starts[0];
+    assert!(at(format!(r#"<w:commentRangeStart w:id="{reply_id}""#)) < at("Receiving Party".into()));
+    assert!(at(format!(r#"<w:commentRangeEnd w:id="{parent_id}""#)) < at(format!(r#"<w:commentRangeEnd w:id="{reply_id}""#)));
+
+    // Still threaded under the parent.
+    let para_id = |c: &str| c.split("w14:paraId=\"").nth(1).and_then(|x| x.split('"').next()).map(str::to_string);
+    let parent_para = comments.split("<w:comment ").find(|c| c.contains(&format!("w:id=\"{parent_id}\""))).and_then(para_id).unwrap();
+    let reply_para = para_id(reply_xml).unwrap();
+    let entry = extended.split("<w15:commentEx ").find(|e| e.contains(&format!("w15:paraId=\"{reply_para}\""))).unwrap();
+    assert!(entry.contains(&format!("w15:paraIdParent=\"{parent_para}\"")), "{extended}");
+
+    s.run("edit.undo", &json!({})).unwrap();
+    assert_eq!(s.doc.comments.len(), 1);
+    assert_eq!(anchors(&s).len(), 2, "only the parent's anchors are left");
 }
 
 /// A very long reply chain (as a hostile file could hold) is deleted in one pass over the

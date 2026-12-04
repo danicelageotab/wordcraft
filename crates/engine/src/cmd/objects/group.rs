@@ -160,10 +160,8 @@ pub(super) fn ungroup(s: &mut Session, _: &Value) -> CmdResult {
     let obj = s.doc.para_at(&pos).and_then(|p| p.object_at(pos.off)).cloned().ok_or_else(|| CmdError::Failed("object vanished".into()))?;
     let Some((w, h, float)) = obj.frame() else { return Err(CmdError::Failed("object vanished".into())) };
     let float = float.clone();
-    // In Word 2013+ (compat >= 15), body wrapping floats anchored to Paragraph/Line are clamped
-    // to `page_top` (`page.body.y`). If ungrouping a group (e.g. rotated) places a member above
-    // `page_top`, pin that member's vertical anchor to `Anchor::Page` so it stays where the group
-    // showed it rather than jumping down to `page_top`.
+    // A group with an anchor subject to clamping can have a member above `page_top` after
+    // rotation. On ungroup, pin that member to the page so it stays where the group showed it.
     use wordcraft_doc::para::Anchor;
     let clamp_ctx = (!super::arrange::is_unclamped_view(s)
         && pos.story == StoryRef::Body

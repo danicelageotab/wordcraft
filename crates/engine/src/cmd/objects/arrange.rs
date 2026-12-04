@@ -120,7 +120,7 @@ pub(super) fn copy_to(s: &mut Session, v: &Value) -> CmdResult {
 /// Put the object at `pos` with its top-left at (x, y) on `page` (default: where it is), as a
 /// drag does in Word: it floats (an inline object gets Square wrapping) and anchors to the
 /// paragraph under its top edge, positioned relative to that paragraph's column and top (or
-/// vertically to the page when placed above `page_top` in modern compat mode so it is not clamped).
+/// vertically to the page when an above-margin placement would be clamped).
 /// So the text it lands on flows around it, and it moves with that text. On a page where no
 /// paragraph starts, it anchors to the nearest line and is positioned on the page. Returns the
 /// object's position afterwards.
@@ -217,9 +217,8 @@ fn move_object_once(s: &mut Session, pos: &Pos, page: usize, x: f32, y: f32, (w,
         f.h_rel = Anchor::Column;
         f.x = (x - origin.x).clamp(-MAX_OFFSET, MAX_OFFSET);
         if page_top.is_some_and(|top| y < top) && wordcraft_layout::clamps_body_para_float(compat_mode, Anchor::Paragraph, f.wrap) {
-            // Word 2013+ (compat >= 15) clamps body wrapping Paragraph floats to page_top; keep
-            // Anchor::Page vertically when placed above page_top so moves, bounds, and grouping
-            // preserve the requested visual position.
+            // Keep the page anchor when layout would clamp the paragraph-relative position,
+            // so moves, bounds, and grouping preserve the requested visual position.
             f.v_rel = Anchor::Page;
             f.y = y.clamp(-MAX_OFFSET, MAX_OFFSET);
         } else {

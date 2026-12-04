@@ -423,6 +423,40 @@ fn replying_to_a_comment_from_its_balloon_posts_the_reply() {
     assert_eq!(comment_text(h.state(), replies[0]), "A reply");
 }
 
+/// A reply typed in the Comments pane a key at a time, with pauses, and sent with Enter is one reply with the whole
+/// text: the pane's draft is not written each time the page is drawn while the pane hides the balloons.
+#[test]
+fn a_reply_typed_in_the_comments_pane_is_posted_once() {
+    let (mut h, id) = comment_harness();
+    h.state_mut().run("view.commentsPane", json!({"value": true})).unwrap();
+    steps(&mut h, 3);
+    h.get_by_label("Reply").click();
+    steps(&mut h, 3);
+    use egui::accesskit::Role;
+    let field = h
+        .query_by_role_and_label(Role::MultilineTextInput, "Reply")
+        .or_else(|| h.query_by_role_and_label(Role::TextInput, "Reply"))
+        .expect("the reply field is shown")
+        .rect()
+        .center();
+    click_at(&mut h, field);
+    for word in ["A ", "longer ", "reply"] {
+        for c in word.chars() {
+            h.event(egui::Event::Text(c.to_string()));
+            h.app_frame();
+        }
+        // A pause: frames with no typing.
+        steps(&mut h, 3);
+    }
+    let typed: Vec<u32> = h.state().session.doc.comments.iter().filter(|(_, c)| c.parent == Some(id)).map(|(k, _)| *k).collect();
+    assert!(typed.is_empty(), "nothing is posted while typing: {:?}", typed.iter().map(|r| comment_text(h.state(), *r)).collect::<Vec<_>>());
+    h.key_press(egui::Key::Enter);
+    steps(&mut h, 3);
+    let replies: Vec<String> =
+        h.state().session.doc.comments.iter().filter(|(_, c)| c.parent == Some(id)).map(|(k, _)| comment_text(h.state(), *k)).collect();
+    assert_eq!(replies, ["A longer reply"]);
+}
+
 /// #1348: a draft typed in one document never lands in another document's comment that happens
 /// to have the same id.
 #[test]

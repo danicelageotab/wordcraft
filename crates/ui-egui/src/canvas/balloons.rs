@@ -36,7 +36,10 @@ pub(crate) fn balloons(app: &mut WordApp, ui: &mut Ui, out: &craft::pages::ui::P
     app.canvas.balloon_rects.clear();
     let mw = markup_width(app);
     let float = floating_comments(app);
-    if app.canvas.selected_balloon().is_some_and(|id| (mw <= 0.0 && !float) || !app.session.doc.comments.contains_key(&id)) {
+    // While the Comments pane is shown, the pane draws the comment fields and keeps their drafts: its reply field marks
+    // its thread as the selected one, and leaving that selection here would post the reply still being typed.
+    let hidden = mw <= 0.0 && !float && !app.session.view.comments_pane;
+    if app.canvas.selected_balloon().is_some_and(|id| hidden || !app.session.doc.comments.contains_key(&id)) {
         deselect_balloon(app);
     }
     if mw <= 0.0 && !float {

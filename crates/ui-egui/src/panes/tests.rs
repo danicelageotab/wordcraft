@@ -492,3 +492,65 @@ fn right_clicking_a_style_in_styles_pane_opens_its_menu_without_applying_it() {
     h.run_steps(3);
     assert_eq!(style_at_caret(h.state()), "Heading1", "primary click applies the style");
 }
+
+/// The Navigation pane's search box has a Search options menu beside it whose Replace… opens Find
+/// and Replace on the Replace tab with the box's own text as Find what (not the match it selected,
+/// which differs in case here), by mouse and by keyboard (Tab to the button, Enter, arrows, Enter).
+#[test]
+fn the_navigation_pane_opens_replace_with_its_search_text() {
+    use egui_kittest::kittest::Queryable;
+    let app = crate::WordApp::new(wordcraft_engine::Session::new(wordcraft_doc::Document::from_text("Cat and cat")), crate::Services::default());
+    let mut h = pane_harness(app);
+    h.state_mut().run("view.navigationPane", serde_json::json!({"value": true})).unwrap();
+    h.run_steps(3);
+    h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Search document").click();
+    h.run_steps(2);
+    h.event(egui::Event::Text("cat".into()));
+    h.run_steps(3);
+    assert_eq!(h.state().session.selected_text(), "Cat", "the search selected its first match");
+    let replace_tab = |h: &egui_kittest::Harness<'_, crate::WordApp>| {
+        let open = h.state().dialog_host.open_dialogs().into_iter().find(|d| d.key.as_deref() == Some("find"));
+        open.and_then(|d| d.fields).map(|f| (f["tab"].to_string().to_lowercase(), f["find"].as_str().unwrap_or_default().to_string()))
+    };
+
+    // A press and release on each, as a person clicks.
+    let click = |h: &mut egui_kittest::Harness<'_, crate::WordApp>, label: &str| {
+        let at = h.get_by_label(label).rect().center();
+        h.event(egui::Event::PointerMoved(at));
+        h.run_steps(1);
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() });
+            h.run_steps(1);
+        }
+        h.run_steps(2);
+    };
+    click(&mut h, "Search options");
+    click(&mut h, "Replace…");
+    let (tab, find) = replace_tab(&h).expect("Find and Replace opened");
+    assert!(tab.contains("replace"), "on the Replace tab: {tab}");
+    assert_eq!(find, "cat", "Find what is the search box's text");
+
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert!(replace_tab(&h).is_none(), "Escape closed the dialog");
+    h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Search document").click();
+    h.run_steps(2);
+    h.key_press(egui::Key::Tab);
+    h.run_steps(2);
+    assert!(h.get_by_label("Search options").is_focused(), "Tab reaches the options button");
+    h.key_press(egui::Key::Enter);
+    h.run_steps(2);
+    for _ in 0..3 {
+        if h.query_by_label("Replace…").is_some_and(|n| n.is_focused()) {
+            break;
+        }
+        h.key_press(egui::Key::ArrowDown);
+        h.run_steps(2);
+    }
+    assert!(h.query_by_label("Replace…").is_some_and(|n| n.is_focused()), "the arrows reach Replace…");
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    let (tab, find) = replace_tab(&h).expect("Find and Replace opened from the keyboard");
+    assert!(tab.contains("replace"), "on the Replace tab: {tab}");
+    assert_eq!(find, "cat");
+}

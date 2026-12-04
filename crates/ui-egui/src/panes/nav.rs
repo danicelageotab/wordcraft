@@ -1,10 +1,13 @@
 use std::borrow::Cow;
 
 use craft::behavior::{DisplayOrder, EditEvent, ItemSource, Selection, SelectionChange, keyed};
-use craft::ui::contract::{Bind, CollectionEvent, Props, SelectMode, Show, ShowCollection};
+use craft::ui::buttons::IconButton;
+use craft::ui::contract::{Bind, CollectionEvent, Props, SelectMode, Show, ShowCollection, ShowContainer as _, Sizing, Trigger};
 use craft::ui::display::Text;
+use craft::ui::layout_components::Row;
 use craft::ui::list::{List, ListRow, RowEvent};
-use craft::ui::primitives::Span;
+use craft::ui::menu::{Menu, MenuItem};
+use craft::ui::primitives::{IconSpec, Span};
 use craft::ui::runtime::focus::{self, FocusTarget};
 use craft::ui::tabs::{Tab, TabKind, TabStrip};
 use craft::ui::text::TextField;
@@ -39,10 +42,32 @@ pub(super) fn nav(app: &mut WordApp, ui: &mut Ui) {
     }
 }
 
-/// The search field. Ctrl+F with text selected searches for it, as Word does (a selection within one line, at
-/// most 255 characters): the text is the field's and the field takes focus with it selected. The search runs as
-/// the user types; an edit event that carries the text already searched for runs nothing.
+/// The search box and, beside it, its options menu.
 fn search(app: &mut WordApp, ui: &mut Ui, ctx: &egui::Context) {
+    Row::new().fill_width().show(ui, |ui, _| {
+        let q = search_field(app, ui, ctx);
+        search_options(app, ui, &q);
+    });
+}
+
+/// The search box's options, as in Word: Advanced Find… and Replace… open Find and Replace on
+/// that tab with the box's text as Find what.
+fn search_options(app: &mut WordApp, ui: &mut Ui, q: &str) {
+    let name = tl!("Search options").to_owned();
+    let out = IconButton::new(IconSpec::glyph(&crate::ribbon::common::MENU_ARROW)).label(name.clone()).show(ui);
+    Menu::new(name).opened_by(&out.response, Trigger::Click).show(ui, |ui, _| {
+        for (label, tab) in [(tl!("Advanced Find…"), "find"), (tl!("Replace…"), "replace")] {
+            if MenuItem::new(label.to_owned()).show(ui).ran {
+                let _ = app.run("ui.dialog", json!({"name": tab, "text": q}));
+            }
+        }
+    });
+}
+
+/// The search field; returns its text. Ctrl+F with text selected searches for it, as Word does (a selection within
+/// one line, at most 255 characters): the text is the field's and the field takes focus with it selected. The search
+/// runs as the user types; an edit event that carries the text already searched for runs nothing.
+fn search_field(app: &mut WordApp, ui: &mut Ui, ctx: &egui::Context) -> String {
     let qid = app.window_id("nav_query");
     let field = app.window_id("nav_query_field");
     let stored = ui.data(|d| d.get_temp::<String>(qid)).unwrap_or_default();
@@ -51,7 +76,7 @@ fn search(app: &mut WordApp, ui: &mut Ui, ctx: &egui::Context) {
     let focus = app.nav_search_focus;
     let picked = focus.then(|| app.session.selected_text()).filter(|t| !t.is_empty() && !t.contains(['\n', '\r']) && t.chars().count() <= 255);
     let shown = picked.clone().unwrap_or_else(|| stored.clone());
-    let mut text_field = TextField::search(tl!("Search document").to_owned(), Bind::given(shown.clone())).id(field);
+    let mut text_field = TextField::search(tl!("Search document").to_owned(), Bind::given(shown.clone())).id(field).sizing(Sizing::FillWidth);
     if focus {
         text_field = text_field.select_on_focus();
     }
@@ -71,11 +96,12 @@ fn search(app: &mut WordApp, ui: &mut Ui, ctx: &egui::Context) {
         app.ui.nav_tab = "results".into();
         ui.data_mut(|d| d.insert_temp(qid, q.clone()));
         if !q.is_empty() {
-            let _ = app.session.run("edit.find", &json!({"text": q}));
+            let _ = app.session.run("edit.find", &json!({"text": &q}));
         } else {
             app.session.find.results.clear();
         }
     }
+    q
 }
 
 fn tabs(app: &mut WordApp, ui: &mut Ui) {

@@ -1950,3 +1950,68 @@ fn accept_and_reject_all_reach_fixed_point_with_buried_rev_in_invalid_outer_chan
         assert_eq!(s.doc, after_first, "{cmd} mixed: second pass must be a no-op");
     }
 }
+
+/// A tracked insertion and deletion and a comment: "new keep" inserted before "keep", "gone" deleted.
+fn reviewed() -> Session {
+    let mut s = Session::new(Document::new());
+    s.view.proofing = false;
+    s.run("document.setText", &json!({"text": "keep gone"})).unwrap();
+    s.run("review.trackChanges", &json!({"value": true})).unwrap();
+    s.run("caret.docStart", &json!({})).unwrap();
+    s.run("text.insert", &json!({"text": "new "})).unwrap();
+    s.run("select.range", &json!({"anchor": {"block": 0, "off": 9}, "focus": {"block": 0, "off": 13}})).unwrap();
+    s.run("text.delete", &json!({})).unwrap();
+    s.run("select.range", &json!({"anchor": {"block": 0, "off": 4}, "focus": {"block": 0, "off": 8}})).unwrap();
+    s.run("review.newComment", &json!({"text": "note"})).unwrap();
+    // The comment opened the Comments pane; close it so comments go in balloons.
+    s.run("view.commentsPane", &json!({"value": false})).unwrap();
+    s
+}
+
+fn page_text(d: &[Draw]) -> String {
+    d.iter().filter_map(|x| if let Draw::Glyphs { text, .. } = x { Some(text.as_str()) } else { None }).collect()
+}
+
+/// GEOAPP-1794: Simple Markup lays the text out as if every change were accepted, keeps the
+/// balloons for comments only, and is reported by `view.state`; Original isn't offered yet.
+#[test]
+fn simple_markup_reads_as_accepted_with_comment_balloons_only() {
+    let mut s = reviewed();
+    assert!(page_text(&draws(&mut s).0).contains("gone"), "All Markup keeps the deletion in the text");
+    let r = s.run("review.markup", &json!({"value": "simple"})).unwrap();
+    assert_eq!((r["value"].as_str(), r["showMarkup"].as_bool()), (Some("simple"), Some(true)));
+    let state = s.run("view.state", &json!({})).unwrap();
+    assert_eq!((state["markup"].as_str(), state["showMarkup"].as_bool()), (Some("simple"), Some(true)));
+    assert!(!page_text(&draws(&mut s).0).contains("gone"), "Simple Markup: the deletion takes no room");
+    assert!(s.balloons_shown(), "comments stay in balloons");
+    s.run("review.trackingOptions", &json!({"balloons": "revisions"})).unwrap();
+    assert!(!s.revisions_in_balloons(), "no deletion balloons in Simple Markup");
+    assert!(s.run("review.markup", &json!({"value": "original"})).is_err(), "Original isn't available yet");
+    assert!(s.run("review.markup", &json!({"value": "bogus"})).is_err());
+    assert_eq!(s.run("view.state", &json!({})).unwrap()["markup"], "simple", "a refused value changes nothing");
+    s.run("review.markup", &json!({"value": "noMarkup"})).unwrap();
+    assert_eq!(s.run("view.state", &json!({})).unwrap()["showMarkup"], false);
+    assert!(!s.balloons_shown());
+    s.run("review.markup", &json!({"value": "all"})).unwrap();
+    assert!(s.revisions_in_balloons(), "All Markup: the deletion goes in a balloon");
+}
+
+/// GEOAPP-1794: in Simple Markup the page draws no underline or strikethrough but a red bar
+/// beside the changed line; with neither markup nor Simple Markup, no bar.
+#[test]
+fn simple_markup_draws_a_red_change_bar_and_no_marks() {
+    let mut s = reviewed();
+    s.run("review.markup", &json!({"value": "simple"})).unwrap();
+    let l = s.layout();
+    let page = &l.pages[0];
+    let simple = DisplayOptions { markup: false, simple_markup: true, revisions: s.prefs.markup.clone(), ..Default::default() };
+    let d = page_display(&s.doc, page, &simple);
+    let bars: Vec<_> = d
+        .iter()
+        .filter_map(|x| if let Draw::Line { x0, x1, color, .. } = x { (x0 == x1 && *x0 < page.body.x).then_some(*color) } else { None })
+        .collect();
+    assert_eq!(bars, vec![wordcraft_layout::display::SIMPLE_CHANGE_BAR], "one red bar beside the changed line");
+    assert!(lines(&d).iter().all(|(_, y0, _, y1)| y0 != y1), "no underline, no strikethrough: {:?}", lines(&d));
+    let none = DisplayOptions { markup: false, simple_markup: false, revisions: s.prefs.markup.clone(), ..Default::default() };
+    assert!(lines(&page_display(&s.doc, page, &none)).is_empty(), "No Markup: no bar");
+}

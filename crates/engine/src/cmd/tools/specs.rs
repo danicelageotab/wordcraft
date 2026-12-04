@@ -345,9 +345,11 @@ pub fn specs() -> Vec<CommandSpec> {
             .params(r#"{"lang": "en-US|en-GB|pl-PL|nl-NL|…" (BCP 47)} — only the saved default proofing language, what future blank documents are written in, as Options › Language › Set as default does; the open document, the selection and the undo history don't change. Returns {"preferred": tag}."#)
             .pure(),
         CommandSpec::new("review.showMarkup", "Show Markup", "Review › Tracking", |s, v| {
-            s.view.show_markup = p::bool(v, "value").unwrap_or(!s.view.show_markup);
+            use wordcraft_layout::display::MarkupView;
+            let shown = p::bool(v, "value").unwrap_or(s.view.markup == MarkupView::NoMarkup);
+            s.view.markup = if shown { MarkupView::All } else { MarkupView::NoMarkup };
             s.relayout();
-            Ok(json!({"value": s.view.show_markup}))
+            Ok(json!({"value": shown}))
         })
         .pure(),
         CommandSpec::new("review.editor", "Editor", "Home › Editor", |s, v| s.run("review.spelling", v)).pure(),

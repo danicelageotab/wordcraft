@@ -25,7 +25,7 @@ pub fn markup_width(app: &WordApp) -> f32 {
     if !s.balloons_shown() {
         return 0.0;
     }
-    let m = &s.prefs.markup;
+    let m = &s.shown_markup();
     let comments = m.comments && !s.doc.comments.is_empty() && m.comment_display == CommentDisplay::Margin;
     let [has_formats, has_moves, has_deletions] = match app.canvas.markup_facts.get() {
         Some((rev, facts)) if rev == (s.document_id(), s.rev()) => facts,

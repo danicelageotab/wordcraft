@@ -13,7 +13,7 @@ use wordcraft_layout::display::MarkupOptions;
 /// has no change of its own.
 pub(super) fn revision_under(app: &WordApp, layout: &DocLayout, page: usize, x: f32, y: f32, pos: &Pos) -> Option<String> {
     let session = &app.session;
-    if !session.view.show_markup {
+    if !session.view.markup.shows_revisions() {
         return None;
     }
     let markup = &session.prefs.markup;

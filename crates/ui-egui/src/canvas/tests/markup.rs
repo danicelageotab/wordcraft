@@ -921,7 +921,7 @@ fn hovering_a_tracked_change_shows_its_author_and_time() {
     assert!(tips(&h) > 0, "the inserted text's tip says it was inserted, by whom and when");
     point_at(&mut h, "Inserted Plain w".len());
     assert_eq!(tips(&h), 0, "text that wasn't changed has no tip");
-    h.state_mut().session.view.show_markup = false;
+    h.state_mut().session.view.markup = wordcraft_layout::display::MarkupView::NoMarkup;
     point_at(&mut h, 2);
     assert_eq!(tips(&h), 0, "with markup hidden the change isn't marked, so it has no tip");
 }

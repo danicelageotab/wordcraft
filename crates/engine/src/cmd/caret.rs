@@ -144,7 +144,9 @@ fn lr(s: &mut Session, v: &Value, is_left: bool) -> CmdResult {
 fn into_equation(s: &mut Session, from: &Pos, edge: usize, is_left: bool) -> Option<CmdResult> {
     let off = if is_left { edge.checked_sub(OBJ.len_utf8())? } else { edge };
     let para = s.doc.para_at(from)?;
-    if !matches!(para.object_at(off), Some(InlineObject::Equation { .. })) || (!s.view.show_markup && para.props_of_char(off).del.is_some()) {
+    if !matches!(para.object_at(off), Some(InlineObject::Equation { .. }))
+        || (!s.view.markup.shows_revisions() && para.props_of_char(off).del.is_some())
+    {
         return None;
     }
     s.sel = Selection::caret(Pos { off, ..from.clone() });
@@ -208,7 +210,7 @@ fn hidden_deletion_edge(para: &Paragraph, off: usize, is_left: bool) -> usize {
 }
 
 fn logical_edge(s: &Session, from: &Pos, is_left: bool) -> usize {
-    if !s.view.show_markup
+    if !s.view.markup.shows_revisions()
         && let Some(para) = s.doc.para_at(from)
     {
         return hidden_deletion_edge(para, from.off, is_left);

@@ -71,11 +71,18 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("review.nextChange", "Next Change", "Review › Changes", |s, _| nav_change(s, 1)).pure(),
         CommandSpec::new("review.previousChange", "Previous Change", "Review › Changes", |s, _| nav_change(s, -1)).pure(),
         CommandSpec::new("review.markup", "Display for Review", "Review › Tracking", |s, v| {
-            s.view.show_markup = p::str(v, "value").map(|m| m != "noMarkup" && m != "original").unwrap_or(!s.view.show_markup);
-            // Without markup, deletions leave the layout.
+            use wordcraft_layout::display::MarkupView;
+            s.view.markup = match p::str(v, "value") {
+                None if s.view.markup == MarkupView::NoMarkup => MarkupView::All,
+                None => MarkupView::NoMarkup,
+                Some("original") => return Err(CmdError::Params("Original isn't available yet; use all, simple or noMarkup".into())),
+                Some(m) => MarkupView::parse(m).ok_or_else(|| CmdError::Params(format!("unknown markup view {m:?}; use all, simple or noMarkup")))?,
+            };
+            // Without revision marks (Simple and No Markup), deletions leave the layout.
             s.relayout();
-            Ok(json!({"showMarkup": s.view.show_markup}))
+            Ok(json!({"showMarkup": s.view.markup != MarkupView::NoMarkup, "value": s.view.markup.name()}))
         })
+        .params(r#"{"value"?: "simple|all|noMarkup" (none: switch between All Markup and No Markup)}"#)
         .pure(),
         CommandSpec::new("review.trackingOptions", "Track Changes Options", "Review › Tracking", tracking_options)
             .params(

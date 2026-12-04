@@ -1593,3 +1593,17 @@ fn picture_and_shape_size_fields_show_unit_hints() {
         assert!(h.query_by_label_contains(expected).is_some(), "{tab} W: hover tooltip shows unit hint");
     }
 }
+
+/// GEOAPP-1794: Display for Review offers Simple Markup, and its face shows the current mode.
+#[test]
+fn display_for_review_offers_simple_markup() {
+    let app = WordApp::new(Session::new(wordcraft_doc::Document::from_text("Text")), crate::Services::default());
+    let mut h = tab_harness(app, "Review");
+    click_button(&mut h, "All Markup");
+    click_row(&mut h, "Simple Markup");
+    assert_eq!(h.state_mut().session.run("view.state", &json!({})).unwrap()["markup"], "simple");
+    click_button(&mut h, "Simple Markup");
+    assert!(checked(&h).iter().any(|l| l.contains("Simple Markup")), "the face and row show Simple Markup: {:?}", checked(&h));
+    click_row(&mut h, "No Markup");
+    assert_eq!(h.state_mut().session.run("view.state", &json!({})).unwrap()["markup"], "noMarkup");
+}

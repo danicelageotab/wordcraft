@@ -2899,3 +2899,20 @@ fn shift_clicking_a_picture_does_not_scroll_the_view() {
     assert!(picked.contains(&first) && picked.contains(&second), "both pictures are selected: {picked:?} {:?} at {at:?}", h.state().session.sel);
     assert_eq!(h.state().canvas.view.offset, before, "the view stayed where it was");
 }
+
+/// GEOAPP-1794: Simple Markup shows no formatting balloon, so a formatting change alone opens
+/// no markup area; a comment still does.
+#[test]
+fn simple_markup_keeps_the_markup_area_for_comments_only() {
+    let mut a = WordApp::new(wordcraft_engine::Session::new(wordcraft_doc::Document::new()), Default::default());
+    a.run("document.setText", json!({"text": "keep this"})).unwrap();
+    a.run("review.trackChanges", json!({"value": true})).unwrap();
+    a.run("select.range", json!({"anchor": {"block": 0, "off": 0}, "focus": {"block": 0, "off": 4}})).unwrap();
+    a.run("format.bold", json!({})).unwrap();
+    assert!(markup_width(&a) > 0.0, "All Markup: the formatting change's balloon");
+    a.run("review.markup", json!({"value": "simple"})).unwrap();
+    assert_eq!(markup_width(&a), 0.0, "Simple Markup: no formatting balloon");
+    a.run("review.newComment", json!({"text": "note"})).unwrap();
+    a.run("view.commentsPane", json!({"value": false})).unwrap();
+    assert!(markup_width(&a) > 0.0, "Simple Markup: comments in balloons");
+}

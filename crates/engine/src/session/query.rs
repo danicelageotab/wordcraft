@@ -116,11 +116,11 @@ impl Session {
     }
 
     /// Whether the markup area beside the page can show balloons: markup shown in Print Layout
-    /// (not Read Mode or pages side by side), comments not listed in the Comments pane instead,
-    /// and Track Changes Options not set to show every revision inline.
+    /// (All or Simple Markup, not Read Mode or pages side by side), comments not listed in the
+    /// Comments pane instead, and Track Changes Options not set to show every revision inline.
     pub fn balloons_shown(&self) -> bool {
         let v = &self.view;
-        v.show_markup
+        v.markup != wordcraft_layout::display::MarkupView::NoMarkup
             && !v.comments_pane
             && !v.read_mode
             && !v.multi_page
@@ -133,7 +133,21 @@ impl Session {
     /// as in Word; so do deletions in headers, footers, notes and text boxes, which get no balloons.
     pub fn revisions_in_balloons(&self) -> bool {
         let m = &self.prefs.markup;
-        self.balloons_shown() && m.balloons == wordcraft_layout::display::BalloonMode::Revisions && m.insertions_deletions
+        self.view.markup.shows_revisions()
+            && self.balloons_shown()
+            && m.balloons == wordcraft_layout::display::BalloonMode::Revisions
+            && m.insertions_deletions
+    }
+
+    /// The markup balloons show: the Track Changes Options, less revisions and formatting in
+    /// Simple Markup, which leaves only comments beside the page.
+    pub fn shown_markup(&self) -> wordcraft_layout::display::MarkupOptions {
+        let mut m = self.prefs.markup.clone();
+        if self.view.markup == wordcraft_layout::display::MarkupView::Simple {
+            m.insertions_deletions = false;
+            m.formatting = false;
+        }
+        m
     }
 
     /// Initials for new comments: the ones set in File › Options, else the user name's.

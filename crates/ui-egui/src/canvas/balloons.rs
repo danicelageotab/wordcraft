@@ -202,7 +202,7 @@ fn collect_items(app: &WordApp, layout: &DocLayout, only_shown: bool, shown: Opt
         });
         palette.get(ai % palette.len().max(1)).copied().unwrap_or(Color32::GRAY)
     };
-    let markup = &app.session.prefs.markup;
+    let markup = &app.session.shown_markup();
     let comments = if markup.comments { wordcraft_engine::cmd::review::comment_list(&app.session) } else { Vec::new() };
     for (id, pos) in comments {
         let Some(pos) = pos else { continue };

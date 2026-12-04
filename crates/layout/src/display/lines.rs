@@ -486,7 +486,7 @@ fn word_spans(pl: &ParaLayout, line: &crate::para::Line, (k0, k1): (usize, usize
 }
 
 fn comment_ranges(para: Option<&Paragraph>, opts: &DisplayOptions) -> Vec<(usize, usize)> {
-    let Some(para) = para.filter(|_| opts.markup && opts.revisions.comments) else {
+    let Some(para) = para.filter(|_| (opts.markup || opts.simple_markup) && opts.revisions.comments) else {
         return Vec::new();
     };
     let mut open: Option<usize> = None;

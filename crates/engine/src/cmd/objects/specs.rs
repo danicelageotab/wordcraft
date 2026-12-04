@@ -293,8 +293,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 return r;
             }
             unalign(s)?;
-            // In compat >= 15 (outside web/draft/outline), body wrapping Paragraph/Line floats
-            // clamp to page_top. Nudge relative to the displayed `hit.rect.y` in both directions:
+            // For body floats subject to the layout clamp, nudge from the displayed `hit.rect.y`:
             // pin vertically to Anchor::Page when moving above page_top, and rebase onto
             // `hit.origin.y` when moving at/below page_top so already-clamped floats move down
             // immediately instead of sticking for the clamped offset.

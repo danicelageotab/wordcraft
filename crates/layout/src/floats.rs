@@ -104,8 +104,8 @@ pub(crate) fn float_rect(frame: Option<PageFrame>, col: (f32, f32), y0: f32, w: 
     Rect::new(align_in(hx, float.x, w, h_align), align_in(vy, float.y, h, v_align), w, h)
 }
 
-/// Clamp a body wrapping float positioned relative to its paragraph or line so it does not rise
-/// above the page's top body edge (`page_top`) in Word 2013+ layout (`compat_mode >= 15`).
+/// Clamp a body float with side wrapping positioned relative to its paragraph or line so it
+/// does not rise above the page's top body edge (`page_top`) in Word 2013+ (`compat_mode >= 15`).
 /// Measured in Windows Microsoft Word 16.0.20326.20318 (Letter, 72 pt margins, 72x72 pt
 /// `wrapSquare` float at `posOffset=-72 pt`):
 /// - `relativeFrom="paragraph"`, `compatibilityMode=15`: clamped to `y=72 pt` (`page_top`)
@@ -113,14 +113,16 @@ pub(crate) fn float_rect(frame: Option<PageFrame>, col: (f32, f32), y0: f32, w: 
 /// - `relativeFrom="paragraph"`, `compatibilityMode=12`: unclamped (`y=0 pt`)
 /// - `relativeFrom="margin"`, `compatibilityMode=15`: unclamped (`y=0 pt`)
 ///
-/// Non-wrapping floats (`BehindText` / `InFrontOfText`) are likewise not clamped.
+/// Top-and-Bottom floats keep their vertical offset: a rule above the body must not push down
+/// its first line, and a tall frame can start in the top margin (#6567, #7276).
+/// Non-wrapping floats (`BehindText` / `InFrontOfText`) are not clamped either.
 ///
 /// Shared with engine placement commands (`arrange.bounds`, `arrange.nudge`, `arrange.group`,
 /// `arrange.ungroup`) so body wrapping objects placed above `page_top` keep `Anchor::Page`.
 pub fn clamps_body_para_float(compat_mode: u32, v_rel: Anchor, wrap: Wrap) -> bool {
     compat_mode >= wordcraft_doc::COMPAT_MODE_CURRENT
         && matches!(v_rel, Anchor::Paragraph | Anchor::Line)
-        && !matches!(wrap, Wrap::Inline | Wrap::BehindText | Wrap::InFrontOfText)
+        && matches!(wrap, Wrap::Square | Wrap::Tight | Wrap::Through)
 }
 
 fn clamp_body_para_float(mut r: Rect, float: &Float, page_top: f32, compat_mode: u32) -> Rect {

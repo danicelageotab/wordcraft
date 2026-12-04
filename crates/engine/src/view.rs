@@ -73,7 +73,9 @@ pub struct ViewState {
     #[serde(skip)]
     pub read_page_color: crate::cmd::view::ReadPageColor,
     pub dark_mode: bool,
-    pub show_markup: bool,
+    /// Review › Display for Review: All Markup, Simple Markup or No Markup.
+    #[serde(default)]
+    pub markup: wordcraft_layout::display::MarkupView,
     pub track_changes_pane: bool,
     /// Check spelling and grammar as you type.
     pub proofing: bool,
@@ -205,7 +207,7 @@ impl Default for ViewState {
             read_line_spacing: None,
             read_page_color: Default::default(),
             dark_mode: false,
-            show_markup: true,
+            markup: Default::default(),
             track_changes_pane: false,
             proofing: true,
             numeral: NumeralMode::default(),

@@ -5,6 +5,7 @@ use craft::ui::buttons::{Arrangement, Button, IconButton, SplitButton, SplitMenu
 use craft::ui::contract::{Gap, Props as _, Show as _, ShowContainer as _};
 use craft::ui::layout_components::{Row, Stack};
 use craft::ui::menu::MenuItem;
+use wordcraft_layout::display::MarkupView;
 
 use super::common::menu_button;
 use super::language::language_menu;
@@ -99,18 +100,21 @@ pub(super) fn review(row: &mut RibbonRow<'_>, app: &mut WordApp) {
                 .arrangement(Arrangement::Stacked)
                 .selected(app.session.doc.settings.track_changes)
                 .show(ui);
-            let all = app.session.view.show_markup;
+            let view = app.session.view.markup;
             Stack::new().gap(Gap::Tight).show(ui, |ui, _| {
-                let face = Button::new(if all { tl!("All Markup").to_string() } else { tl!("No Markup").to_string() }).icon(IconId::new("markup"));
+                let name = |v: MarkupView| match v {
+                    MarkupView::Simple => tl!("Simple Markup").to_string(),
+                    MarkupView::All => tl!("All Markup").to_string(),
+                    MarkupView::NoMarkup => tl!("No Markup").to_string(),
+                };
+                let face = Button::new(name(view)).icon(IconId::new("markup"));
                 menu_button(ui, face, tl!("Display for Review").to_string(), Some("review.markup"), |ui, _| {
-                    MenuItem::command(CommandRef::with_params("review.markup", json!({"value": "all"})))
-                        .label(tl!("All Markup").to_string())
-                        .radio_mark(all)
-                        .show(ui);
-                    MenuItem::command(CommandRef::with_params("review.markup", json!({"value": "noMarkup"})))
-                        .label(tl!("No Markup").to_string())
-                        .radio_mark(!all)
-                        .show(ui);
+                    for &(v, value) in MarkupView::ALL {
+                        MenuItem::command(CommandRef::with_params("review.markup", json!({"value": value})))
+                            .label(name(v))
+                            .radio_mark(view == v)
+                            .show(ui);
+                    }
                 });
                 Button::command(CommandRef::new("review.changes"))
                     .label(tl!("Reviewing Pane").to_string())

@@ -185,8 +185,13 @@ pub fn specs() -> Vec<CommandSpec> {
             .key(super::mac_or("Mod+Ctrl+F / F11", "F11"))
             .when(full_screen_available)
             .pure(),
-        CommandSpec::new("view.state", "View State", "View", |s, _| serde_json::to_value(&s.view).map_err(|e| CmdError::Failed(e.to_string())))
-            .pure(),
+        CommandSpec::new("view.state", "View State", "View", |s, _| {
+            let mut state = serde_json::to_value(&s.view).map_err(|e| CmdError::Failed(e.to_string()))?;
+            // The bool callers read before Simple Markup: any markup shown (All or Simple).
+            state["showMarkup"] = json!(s.view.markup != wordcraft_layout::display::MarkupView::NoMarkup);
+            Ok(state)
+        })
+        .pure(),
         // Word › File › Options › Advanced › Numeral: how digits look on screen, in print, PDFs
         // and page images (display only; the document text keeps the typed codepoints).
         CommandSpec::new("view.numeral", "Numerals", "File › Options › Advanced", |s, v| match v.get("value") {

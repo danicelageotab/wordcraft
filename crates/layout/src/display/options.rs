@@ -40,6 +40,9 @@ pub struct DisplayOptions {
     pub dim_body: bool,
     /// Show tracked changes as markup (coloured, underlined/struck).
     pub markup: bool,
+    /// Simple Markup (with `markup` off): the text reads as if every change were accepted, but
+    /// the bars beside changed lines are still drawn, red, and commented text stays shaded.
+    pub simple_markup: bool,
     /// Show on-screen-only marks: equation placeholders and prompts (never in print or PDF).
     pub placeholders: bool,
     /// Review › Hide Ink: leave ink strokes out (they stay in the document).
@@ -62,6 +65,7 @@ impl Default for DisplayOptions {
             dim_header: true,
             dim_body: false,
             markup: true,
+            simple_markup: false,
             placeholders: false,
             hide_ink: false,
             revisions: MarkupOptions::default(),
@@ -187,6 +191,27 @@ named! {
         Inline = "inline",
         #[default]
         CommentsAndFormatting = "commentsAndFormatting",
+    }
+}
+
+named! {
+    /// Review › Display for Review: how much of the tracked changes the editor shows.
+    MarkupView {
+        /// Simple Markup: the text as if every change were accepted, a red bar beside changed
+        /// lines, comments in balloons.
+        Simple = "simple",
+        /// All Markup: every change marked in the text and in balloons.
+        #[default]
+        All = "all",
+        /// No Markup: the text as if every change were accepted, nothing marked.
+        NoMarkup = "noMarkup",
+    }
+}
+
+impl MarkupView {
+    /// Whether revisions are marked in the text (only All Markup); otherwise deletions leave it.
+    pub fn shows_revisions(self) -> bool {
+        self == MarkupView::All
     }
 }
 

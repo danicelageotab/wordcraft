@@ -15,7 +15,7 @@ impl Session {
 
     fn revision_layout_options(&self) -> LayoutOptions {
         LayoutOptions {
-            hide_deleted: !self.view.show_markup,
+            hide_deleted: !self.view.markup.shows_revisions(),
             hide_marked: self.prefs.markup.hidden_deletions(),
             deletions_in_balloons: self.revisions_in_balloons(),
             ..LayoutOptions::default()

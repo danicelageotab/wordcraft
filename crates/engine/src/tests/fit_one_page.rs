@@ -884,18 +884,18 @@ fn fit_one_page_skips_deleted_text_when_markup_hidden() {
     s.touch();
     s.relayout();
 
-    // When show_markup is false (the default in print view), deleted run is hidden
+    // With No Markup (the default in print view), deleted run is hidden
     // and skipped during font-floor scan, allowing fitOnePage to succeed
-    s.view.show_markup = false;
+    s.view.markup = wordcraft_layout::display::MarkupView::NoMarkup;
     let doc_backup = s.doc.clone();
     let res = s.run("layout.fitOnePage", &json!({"maxDeltaPt": 0.5, "adjustSpacing": false}));
     assert!(res.is_ok(), "deleted text below floor must be skipped when markup is hidden: {res:?}");
     assert_eq!(s.layout().pages.len(), 1);
 
-    // When show_markup is true, deleted run is drawn and evaluated in font-floor scan,
+    // With All Markup, deleted run is drawn and evaluated in font-floor scan,
     // blocking font reduction because effective font is below 8.5 pt floor
     s.doc = doc_backup;
-    s.view.show_markup = true;
+    s.view.markup = wordcraft_layout::display::MarkupView::All;
     let res_markup = s.run("layout.fitOnePage", &json!({"maxDeltaPt": 0.5, "adjustSpacing": false}));
     assert!(res_markup.is_err(), "deleted text below floor must block font reduction when markup is shown");
 }

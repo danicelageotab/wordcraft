@@ -1688,3 +1688,17 @@ fn down_in_the_font_size_box_steps_the_size_again_and_keeps_focus() {
     let page = h.state().canvas.shown.canvas.expect("the page is shown");
     assert!(!craft::ui::runtime::focus::has(&ctx, page), "the box keeps the keyboard while stepping");
 }
+
+/// GEOAPP-1794: Display for Review offers Simple Markup, and its face shows the current mode.
+#[test]
+fn display_for_review_offers_simple_markup() {
+    let app = WordApp::new(Session::new(wordcraft_doc::Document::from_text("Text")), crate::Services::default());
+    let mut h = tab_harness(app, "Review");
+    click_button(&mut h, "All Markup");
+    click_row(&mut h, "Simple Markup");
+    assert_eq!(h.state_mut().session.run("view.state", &json!({})).unwrap()["markup"], "simple");
+    click_button(&mut h, "Simple Markup");
+    assert!(checked(&h).iter().any(|l| l.contains("Simple Markup")), "the face and row show Simple Markup: {:?}", checked(&h));
+    click_row(&mut h, "No Markup");
+    assert_eq!(h.state_mut().session.run("view.state", &json!({})).unwrap()["markup"], "noMarkup");
+}

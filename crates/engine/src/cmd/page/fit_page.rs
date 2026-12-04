@@ -927,7 +927,7 @@ fn fit_layout_options(s: &Session) -> LayoutOptions {
         view: ViewMode::Print,
         field_codes: s.view.field_codes,
         show_hidden: s.view.marks || s.prefs.marks.hidden,
-        hide_deleted: !s.view.show_markup,
+        hide_deleted: !s.view.markup.shows_revisions(),
         hide_marked: s.prefs.markup.hidden_deletions(),
         deletions_in_balloons: s.revisions_in_balloons(),
         proofing: false,
@@ -1432,7 +1432,7 @@ mod tests {
     fn fit_layout_options_match_session_visibility_and_numeral() {
         let mut s = Session::new(Document::from_text("Alpha\nBeta"));
         s.view.mode = ViewMode::Print;
-        s.view.show_markup = true;
+        s.view.markup = wordcraft_layout::display::MarkupView::All;
         s.prefs.markup.balloons = wordcraft_layout::display::BalloonMode::Revisions;
         s.prefs.markup.insertions_deletions = true;
         s.view.numeral = wordcraft_layout::NumeralMode::Hindi;
@@ -1440,7 +1440,7 @@ mod tests {
         s.prefs.mark_grammar = false;
 
         let opts = fit_layout_options(&s);
-        assert_eq!(opts.hide_deleted, !s.view.show_markup);
+        assert_eq!(opts.hide_deleted, !s.view.markup.shows_revisions());
         assert_eq!(opts.hide_marked, s.prefs.markup.hidden_deletions());
         assert_eq!(opts.deletions_in_balloons, s.revisions_in_balloons());
         assert_eq!(opts.numeral, s.view.numeral.resolve(crate::locale::system_locale()));

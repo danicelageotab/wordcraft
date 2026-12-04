@@ -283,7 +283,7 @@ fn step_from_edge(s: &Session, from: &Pos, edge: usize, is_left: bool) -> Pos {
             return Pos { off: para.next_boundary(edge), ..from.clone() };
         }
     }
-    step_to_neighbor(s, from, is_left, !s.view.show_markup)
+    step_to_neighbor(s, from, is_left, !s.view.markup.shows_revisions())
 }
 
 fn step_to_neighbor(s: &Session, from: &Pos, is_left: bool, skip_deleted: bool) -> Pos {

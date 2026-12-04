@@ -9,7 +9,7 @@ use craft::ui::canvas::{CanvasTool, ToolAction, ToolContext, ToolPath, ToolPoint
 use craft::ui::primitives::Draw;
 
 use super::links::{field_showing_code, follow_link, is_generated_bookmark_link, link_under};
-use super::revision_tip::revision_under;
+use super::revision_tip::{menu_change_at, menu_change_at_caret, revision_under};
 use super::story::{enters_header_footer, in_text_box, part_kind, text_box_host};
 use super::{CanvasState, DocLayout, PartKind, Pos, Pos2, StoryRef, WordApp, json};
 use crate::objects::ObjectGesture;
@@ -311,8 +311,10 @@ impl CanvasTool for PageTextTool<'_> {
 /// A right click on the page, before its menu opens, so the menu acts on what was clicked: a table cell selection it
 /// misses drops; in an equation the caret goes there and the equation is edited (off it, an equation being edited is
 /// left); a picture, shape or text box under it is selected; otherwise a selection it lands in stays and the caret
-/// goes there.
+/// goes there. The tracked change the click lands on, or one in a selection it keeps, is the one the menu offers to
+/// accept or reject.
 pub(crate) fn handle_secondary_selection(app: &mut WordApp, body: &PageBody<'_>, layout: &DocLayout, at: Pos2) {
+    app.canvas.context_change = None;
     let Some((page, x, y)) = page_of(body.pages, at) else { return };
     let point = wordcraft_geom::Point::new(x, y);
     // Selected table cells: a right-click off them drops them, even between the selection's ends
@@ -351,10 +353,12 @@ pub(crate) fn handle_secondary_selection(app: &mut WordApp, body: &PageBody<'_>,
     if !app.session.sel.is_collapsed() {
         let (from, to) = app.session.sel.ordered();
         if layout.selection_rects(&app.session.doc, &from, &to, page).into_iter().any(|(pi, r)| pi == page && r.contains(point)) {
+            app.canvas.context_change = menu_change_at_caret(&app.session);
             return;
         }
     }
     if let Some(pos) = layout.hit(page, x, y, app.session.sel.focus.story) {
+        app.canvas.context_change = menu_change_at(&app.session, layout, page, x, y, &pos);
         app.session.set_selection(wordcraft_engine::Selection::caret(pos));
         app.session.page_hint = page;
     }

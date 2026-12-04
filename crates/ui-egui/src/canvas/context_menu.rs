@@ -47,6 +47,7 @@ pub(crate) fn show(app: &mut WordApp, ui: &mut Ui, opener: &Response, ask: Optio
     match ask {
         Some(ContextAsk::AtCaret) => {
             context_suggestions(app);
+            app.canvas.context_change = super::revision_tip::menu_change_at_caret(&app.session);
             if let Some((p, h)) = super::cursor::caret_screen(app) {
                 app.canvas.context_menu_at = Some(p + vec2(0.0, h));
             }
@@ -70,6 +71,7 @@ pub(crate) fn show(app: &mut WordApp, ui: &mut Ui, opener: &Response, ask: Optio
     if !open || app.modal_open() {
         app.canvas.context_menu_open = false;
         app.canvas.context_menu_at = None;
+        app.canvas.context_change = None;
         return;
     }
     let at = app.canvas.context_menu_at.unwrap_or(opener.rect.left_top());
@@ -101,6 +103,7 @@ pub(crate) fn show(app: &mut WordApp, ui: &mut Ui, opener: &Response, ask: Optio
     app.canvas.context_menu_open = open;
     if !open {
         app.canvas.context_menu_at = None;
+        app.canvas.context_change = None;
     }
 }
 
@@ -117,6 +120,21 @@ fn rule(ui: &mut Ui) {
 
 /// The text menu's rows.
 fn rows(app: &mut WordApp, ui: &mut Ui) {
+    // On a tracked change the page marks: accept or reject that change, named for its kind. The
+    // caret goes where the Review tab's Accept and Reject resolve exactly it, then they run.
+    if let Some(change) = app.canvas.context_change.clone().filter(|_| app.session.view.show_markup) {
+        let (accept, reject) = change.labels();
+        for (label, id) in [(accept, "review.accept"), (reject, "review.reject")] {
+            let enabled = craft::ui::runtime::commands::resolve(ui.ctx(), CommandRef::new(id)).enabled;
+            if MenuItem::new(label.to_string()).enabled(enabled).show(ui).ran {
+                if let Some(at) = &change.at {
+                    let _ = app.run("caret.set", json!({"pos": wordcraft_engine::cmd::pos_json(at)}));
+                }
+                let _ = app.run(id, json!({}));
+            }
+        }
+        rule(ui);
+    }
     if let Some(issue) = app.canvas.context_issue.clone() {
         let sugg: Vec<String> = issue
             .get("suggestions")

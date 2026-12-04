@@ -890,6 +890,93 @@ fn a_right_click_keeps_selected_cells_only_on_them() {
     assert_menu(&h, &["Merge Cells"], false);
 }
 
+/// A window on "Say old here" with "old" replaced by "new" while tracking: an insertion of "new"
+/// right before the deletion of "old". Returns the deleted and inserted byte ranges.
+fn replacement_window() -> (H, std::ops::Range<usize>, std::ops::Range<usize>) {
+    let mut a = WordApp::new(wordcraft_engine::Session::new(wordcraft_doc::Document::from_text("Say old here")), Default::default());
+    a.run("review.trackChanges", json!({"value": true})).unwrap();
+    a.run("select.range", json!({"anchor": {"block": 0, "off": 4}, "focus": {"block": 0, "off": 7}})).unwrap();
+    a.run("text.insert", json!({"text": "new"})).unwrap();
+    let h = window(a);
+    let (del, ins) = tracked_ranges(&h);
+    assert_eq!((del.len(), ins.len(), ins.end == del.start), (3, 3, true), "an insertion, then the deletion it replaces");
+    (h, del, ins)
+}
+
+/// The first paragraph's deleted and inserted text (empty ranges when there is none).
+fn tracked_ranges(h: &H) -> (std::ops::Range<usize>, std::ops::Range<usize>) {
+    let para = h.state().session.doc.body[0].as_para().unwrap();
+    let span = |f: &dyn Fn(&wordcraft_doc::props::CharProps) -> bool| {
+        let runs: Vec<_> = para.run_ranges().filter(|(_, c)| f(c)).map(|(r, _)| r).collect();
+        runs.first().map_or(0..0, |a| a.start..runs.last().map_or(a.end, |b| b.end))
+    };
+    (span(&|c| c.del.is_some()), span(&|c| c.ins.is_some()))
+}
+
+/// A point on the character at `off` in the first paragraph, `frac` of the way across it.
+fn char_point(h: &mut H, off: usize, frac: f32) -> Pos2 {
+    let caret =
+        |h: &mut H, off| h.state_mut().session.layout().caret(&Pos { story: StoryRef::Body, path: wordcraft_doc::Path::top(0), off }).unwrap();
+    let (a, b) = (caret(h, off), caret(h, off + 1));
+    screen(h, a.x + (b.x - a.x) * frac, a.top + a.height / 2.0)
+}
+
+/// A right click on a tracked deletion offers Accept and Reject Deletion first, and Reject
+/// Deletion rejects the deletion clicked, even on the first half of its first character, where
+/// the caret lies on the edge of the insertion that replaces it.
+#[test]
+fn right_clicking_a_tracked_deletion_offers_accept_and_reject() {
+    let (mut h, del, _) = replacement_window();
+    let at = char_point(&mut h, del.start, 0.25);
+    right_click(&mut h, at);
+    assert_menu(&h, &["Accept Deletion", "Reject Deletion"], true);
+    assert_menu(&h, &["Accept Insertion"], false);
+    pick(&mut h, &["Reject Deletion"]);
+    let (del, ins) = tracked_ranges(&h);
+    assert!(del.is_empty(), "the deletion is rejected");
+    assert_eq!(ins.len(), 3, "the insertion beside it is still tracked");
+}
+
+/// On inserted text the rows name the insertion, and Accept Insertion accepts it alone.
+#[test]
+fn right_clicking_a_tracked_insertion_accepts_only_it() {
+    let (mut h, _, ins) = replacement_window();
+    let at = char_point(&mut h, ins.start + 1, 0.5);
+    right_click(&mut h, at);
+    assert_menu(&h, &["Accept Insertion", "Reject Insertion"], true);
+    pick(&mut h, &["Accept Insertion"]);
+    let (del, ins) = tracked_ranges(&h);
+    assert!(ins.is_empty(), "the insertion is accepted");
+    assert_eq!(del.len(), 3, "the deletion it replaces is still tracked");
+}
+
+/// The review rows are there only for a change the page marks: none on untracked
+/// text or with markup hidden; the menu opened from the keyboard with the caret in a change
+/// offers them too.
+#[test]
+fn the_review_rows_need_a_shown_change() {
+    let rows = ["Accept Insertion", "Reject Insertion", "Accept Deletion", "Accept Change"];
+    let (mut h, _, ins) = replacement_window();
+    let at = char_point(&mut h, 1, 0.5);
+    right_click(&mut h, at);
+    assert_menu(&h, &["Paste"], true);
+    assert_menu(&h, &rows, false);
+    h.event(egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() });
+    steps(&mut h, 2);
+    h.state_mut().run("caret.set", json!({"pos": {"block": 0, "off": ins.start + 1}})).unwrap();
+    h.state_mut().run("ui.contextMenu", json!({})).unwrap();
+    steps(&mut h, 3);
+    assert_menu(&h, &["Accept Insertion", "Reject Insertion"], true);
+    h.event(egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() });
+    steps(&mut h, 2);
+    h.state_mut().session.view.show_markup = false;
+    steps(&mut h, 2);
+    let at = char_point(&mut h, ins.start + 1, 0.5);
+    right_click(&mut h, at);
+    assert_menu(&h, &["Paste"], true);
+    assert_menu(&h, &rows, false);
+}
+
 // ---------------------------------------------------------------------------------------
 // Tracked change tips
 // ---------------------------------------------------------------------------------------

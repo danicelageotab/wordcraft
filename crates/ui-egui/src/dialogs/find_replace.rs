@@ -14,15 +14,16 @@ use crate::WordApp;
 const KEY: &str = "find";
 
 /// Opens the named tab (`find`, `replace`, `goto`); an open dialog switches tab and query and keeps
-/// everything else the user typed.
-pub(super) fn open(app: &mut WordApp, name: &str, _params: &Value, parent: Option<DialogId>) -> Option<DialogId> {
+/// everything else the user typed. A non-empty `text` param is the query (the Navigation pane's
+/// search box opening Replace), else the selection's text or the last Find what.
+pub(super) fn open(app: &mut WordApp, name: &str, params: &Value, parent: Option<DialogId>) -> Option<DialogId> {
     let tab = match name {
         "find" => FindTab::Find,
         "replace" => FindTab::Replace,
         "goto" => FindTab::GoTo,
         _ => return None,
     };
-    let query = query(app);
+    let query = params.get("text").and_then(Value::as_str).filter(|t| !t.is_empty()).map_or_else(|| query(app), str::to_owned);
     let id = dialog_id(KEY);
     // PLAN: assumed `Keyed::inner_mut` (dialogs-w13) and `FindReplaceDialog::show_tab` (dialogs-w4, S-L312).
     if let Some(open) = app.dialog_host.get_mut_by_id::<Keyed<FindReplaceDialog>>(id) {

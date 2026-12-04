@@ -46,6 +46,7 @@ mod navigation;
 mod pages;
 mod reading;
 mod reading_metrics;
+mod revision_tip;
 pub(crate) mod rulers;
 mod source;
 mod story;
@@ -152,8 +153,8 @@ pub struct CanvasState {
     /// revision: finding out walks every paragraph, too slow for every frame (#811).
     markup_facts: Cell<Option<((u64, u64), [bool; 3])>>,
     pub scroll_to_caret: bool,
-    /// Set while a command runs for a mouse drag on a table: the pointer is already
-    /// on the target, so the view stays put instead of following the caret (#1738).
+    /// Set while a pointer-triggered command runs through `WordApp::run_keep_view`
+    /// to suppress automatic scrolling to the caret.
     pub keep_view: bool,
     /// A heading navigation click aligns its page against the navigation pane, not just visible.
     pub(crate) nav_to_caret: bool,

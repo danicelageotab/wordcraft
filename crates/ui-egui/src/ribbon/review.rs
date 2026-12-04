@@ -4,8 +4,8 @@ use craft::menu::ribbon::{RibbonGroup, RibbonRow}; // PLAN: assumed ribbon-w8 ad
 use craft::ui::buttons::{Arrangement, Button, IconButton, SplitButton, SplitMenu, ToggleButton};
 use craft::ui::contract::{Gap, Props as _, Show as _, ShowContainer as _};
 use craft::ui::layout_components::{Row, Stack};
-use craft::ui::menu::MenuItem;
-use wordcraft_layout::display::MarkupView;
+use craft::ui::menu::{Menu, MenuItem};
+use wordcraft_layout::display::{BalloonMode, MarkupView};
 
 use super::common::menu_button;
 use super::language::language_menu;
@@ -101,6 +101,7 @@ pub(super) fn review(row: &mut RibbonRow<'_>, app: &mut WordApp) {
                 .selected(app.session.doc.settings.track_changes)
                 .show(ui);
             let view = app.session.view.markup;
+            let shown = app.session.prefs.markup.clone();
             Stack::new().gap(Gap::Tight).show(ui, |ui, _| {
                 let name = |v: MarkupView| match v {
                     MarkupView::Simple => tl!("Simple Markup").to_string(),
@@ -115,6 +116,32 @@ pub(super) fn review(row: &mut RibbonRow<'_>, app: &mut WordApp) {
                             .radio_mark(view == v)
                             .show(ui);
                     }
+                });
+                // Word's Show Markup: the Track Changes Options' what-to-show ticks and balloons, a click away.
+                let face = Button::new(tl!("Show Markup").to_string()).icon(IconId::new("comment"));
+                menu_button(ui, face, tl!("Show Markup").to_string(), Some("review.showMarkup"), |ui, _| {
+                    let rows = [
+                        (tl!("Comments").to_string(), "comments", shown.comments),
+                        (tl!("Ink").to_string(), "ink", shown.ink),
+                        (tl!("Insertions and Deletions").to_string(), "insertionsDeletions", shown.insertions_deletions),
+                        (tl!("Formatting").to_string(), "formatting", shown.formatting),
+                    ];
+                    for (label, key, on) in rows {
+                        MenuItem::command(CommandRef::with_params("review.trackingOptions", json!({ key: !on }))).label(label).check(on).show(ui);
+                    }
+                    Menu::submenu_row(ui, tl!("Balloons").to_string(), |ui, _| {
+                        let modes = [
+                            (tl!("Show Revisions in Balloons").to_string(), BalloonMode::Revisions),
+                            (tl!("Show All Revisions Inline").to_string(), BalloonMode::Inline),
+                            (tl!("Show Only Comments and Formatting in Balloons").to_string(), BalloonMode::CommentsAndFormatting),
+                        ];
+                        for (label, mode) in modes {
+                            MenuItem::command(CommandRef::with_params("review.trackingOptions", json!({"balloons": mode.name()})))
+                                .label(label)
+                                .radio_mark(shown.balloons == mode)
+                                .show(ui);
+                        }
+                    });
                 });
                 Button::command(CommandRef::new("review.changes"))
                     .label(tl!("Reviewing Pane").to_string())

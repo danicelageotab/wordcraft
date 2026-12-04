@@ -389,6 +389,7 @@ fn controls(tab: &str) -> Vec<Control> {
             c("Show Comments", "view.commentsPane"),
             c("Track Changes", "review.trackChanges"),
             m("Display for Review", "review.markup"),
+            m("Show Markup", "review.showMarkup"),
             c("Reviewing Pane", "review.changes"),
             m("Accept", "review.accept"),
             m("Reject", "review.reject"),

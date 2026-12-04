@@ -1607,3 +1607,24 @@ fn display_for_review_offers_simple_markup() {
     click_row(&mut h, "No Markup");
     assert_eq!(h.state_mut().session.run("view.state", &json!({})).unwrap()["markup"], "noMarkup");
 }
+
+/// GEOAPP-1758 / GEOAPP-1860: Review › Show Markup ticks what the Track Changes Options show and
+/// sets them, Formatting (no formatting balloons) and the Balloons mode included.
+#[test]
+fn show_markup_menu_ticks_and_sets_the_markup_options() {
+    let app = WordApp::new(Session::new(wordcraft_doc::Document::from_text("Text")), crate::Services::default());
+    let mut h = tab_harness(app, "Review");
+    click_button(&mut h, "Show Markup");
+    let rows = checked(&h);
+    for want in ["Comments", "Ink", "Insertions and Deletions", "Formatting"] {
+        assert!(rows.iter().any(|l| l.ends_with(want)), "{want} is ticked: {rows:?}");
+    }
+    click_row(&mut h, "Formatting");
+    assert!(!h.state().session.prefs.markup.formatting, "Formatting unticked: no formatting balloons");
+    click_button(&mut h, "Show Markup");
+    assert!(!checked(&h).iter().any(|l| l.ends_with("Formatting")), "Formatting shows unticked: {:?}", checked(&h));
+    click_row(&mut h, "Balloons");
+    assert!(checked(&h).iter().any(|l| l.contains("Show Only Comments and Formatting in Balloons")), "{:?}", checked(&h));
+    click_row(&mut h, "Show All Revisions Inline");
+    assert_eq!(h.state().session.prefs.markup.balloons, wordcraft_layout::display::BalloonMode::Inline);
+}

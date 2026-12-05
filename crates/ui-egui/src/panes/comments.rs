@@ -5,7 +5,7 @@ use craft::ui::buttons::Button;
 use craft::ui::contract::{Bind, Props, Show, ShowContainer, Sizing};
 use craft::ui::display::Text;
 use craft::ui::layout_components::{Row, Stack};
-use craft::ui::primitives::IconSpec;
+use craft::ui::primitives::{IconSpec, SubmitKey};
 use craft::ui::runtime::focus::{self, FocusTarget};
 use craft::ui::sections::GroupBox;
 use craft::ui::text::TextField;
@@ -210,6 +210,7 @@ fn reply_field(app: &mut WordApp, ui: &mut Ui, document: u64, id: u32) -> bool {
         .id(field)
         .lines(FIELD_LINES)
         .max_lines(COMMENT_ROWS)
+        .submit_key(SubmitKey::Enter)
         .sizing(Sizing::FillWidth)
         .placeholder(tl!("Write a reply").to_owned())
         .enabled(editable)

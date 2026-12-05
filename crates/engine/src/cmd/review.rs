@@ -67,6 +67,7 @@ pub fn specs() -> Vec<CommandSpec> {
             s.view.markup = match p::str(v, "value") {
                 None if s.view.markup == MarkupView::NoMarkup => MarkupView::All,
                 None => MarkupView::NoMarkup,
+                Some("allMarkup") => MarkupView::All,
                 Some("original") => return Err(CmdError::Params("Original isn't available yet; use all, simple or noMarkup".into())),
                 Some(m) => MarkupView::parse(m).ok_or_else(|| CmdError::Params(format!("unknown markup view {m:?}; use all, simple or noMarkup")))?,
             };
@@ -74,7 +75,7 @@ pub fn specs() -> Vec<CommandSpec> {
             s.relayout();
             Ok(json!({"showMarkup": s.view.markup != MarkupView::NoMarkup, "value": s.view.markup.name()}))
         })
-        .params(r#"{"value"?: "simple|all|noMarkup" (none: switch between All Markup and No Markup)}"#)
+        .params(r#"{"value"?: "simple|all|noMarkup" (allMarkup also means all; none toggles All Markup and No Markup)}"#)
         .pure(),
         CommandSpec::new("review.trackingOptions", "Track Changes Options", "Review › Tracking", tracking_options)
             .params(

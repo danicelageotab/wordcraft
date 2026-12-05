@@ -676,7 +676,7 @@ mod tests {
         let header = s.doc.para_mut(StoryRef::Body, &Path::top(i)).unwrap();
         let offset = header.object_offsets()[0];
         header.delete(0, offset).unwrap();
-        header.objects[0] = InlineObject::FieldStart { instr, locked: false, dirty: false };
+        header.objects[0] = InlineObject::FieldStart { instr, locked: false, dirty: false, form: String::new() };
         header.touch();
         let entry = s.doc.para_mut(StoryRef::Body, &path).unwrap();
         entry.props.tabs = Some(vec![TabStop { pos: 90.0, align: TabAlign::Center, leader: TabLeader::Hyphen }]);

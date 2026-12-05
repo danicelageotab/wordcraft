@@ -598,7 +598,7 @@ mod tests {
         let props = CharProps::default();
         let instr = "INDEX \\e \"\t\"";
         let p = s.doc.para_mut(StoryRef::Body, &Path::top(0)).unwrap();
-        p.objects[0] = InlineObject::FieldStart { instr: instr.into(), locked: false, dirty: false };
+        p.objects[0] = InlineObject::FieldStart { instr: instr.into(), locked: false, dirty: false, form: String::new() };
         p.insert_object(
             0,
             InlineObject::Field {

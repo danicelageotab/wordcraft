@@ -1511,15 +1511,13 @@ fn split_row_with(row: &RowLayout, cut: f32, whole_cells: bool) -> Option<(RowLa
 fn at_y(items: &[Placed], y: f32) -> Vec<Placed> {
     items
         .iter()
-        .map(
-            |it| {
-                if let Placed::Rule { x0, x1, border, .. } = it {
-                    Placed::Rule { x0: *x0, y0: y, x1: *x1, y1: y, border: *border }
-                } else {
-                    it.clone()
-                }
-            },
-        )
+        .map(|it| {
+            if let Placed::Rule { x0, x1, border, surface, .. } = it {
+                Placed::Rule { x0: *x0, y0: y, x1: *x1, y1: y, border: *border, surface: *surface }
+            } else {
+                it.clone()
+            }
+        })
         .collect()
 }
 

@@ -133,11 +133,17 @@ impl Session {
         // Macro recording and Repeat.
         let record = !matches!(id, "tools.recordMacro" | "tools.macros" | "edit.undo" | "edit.redo" | "edit.repeat")
             && (spec.mutates || id.starts_with("caret.") || id.starts_with("select."));
-        // A password never lands in a recorded macro or Repeat.
+        // A password never lands in a recorded macro or Repeat, nor does a document Compare was
+        // handed as bytes (the web's picker, GEOAPP-1759): that file is the user's, and replaying
+        // the step opens it by name instead.
         let kept = || {
             let mut p = params.clone();
             if let Some(m) = p.as_object_mut() {
                 m.remove("password");
+                if matches!(id, "review.compare" | "review.combine") {
+                    m.remove("data");
+                    m.remove("originalData");
+                }
             }
             p
         };

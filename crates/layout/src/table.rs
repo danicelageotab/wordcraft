@@ -2,6 +2,8 @@
 //! table-style conditional formatting. Rows are laid out as free-standing boxes; pagination
 //! moves whole rows or splits them between lines (`split_row`).
 
+use std::collections::HashMap;
+
 use wordcraft_doc::numbering::Counters;
 use wordcraft_doc::props::{Align, Border, Borders, HeightRule, Rgb, TextDirection, VAlign, VMerge};
 use wordcraft_doc::styles::{PartSet, TablePart, TableStyleProps};
@@ -915,13 +917,18 @@ fn grow_vertical_merges(rows: &[Vec<CellBox>], heights: &mut [f32]) {
     }
 }
 
-/// Remember the fill (or none) each restart cell gives its merge's continuation.
-fn note_restart_fills(merge_fill: &mut std::collections::HashMap<usize, Rgb>, cells: &[CellBox]) {
-    for c in cells.iter().filter(|c| c.vmerge == VMerge::Restart) {
-        match c.fill {
-            Some(f) => merge_fill.insert(c.g, f),
-            None => merge_fill.remove(&c.g),
-        };
+/// Remember the current restart fill for each column where a vertical merge is active.
+fn note_merge_fills(merge_fill: &mut HashMap<usize, Rgb>, cells: &[CellBox]) {
+    for c in cells {
+        match (c.vmerge, c.fill) {
+            (VMerge::Restart, Some(fill)) => {
+                merge_fill.insert(c.g, fill);
+            }
+            (VMerge::Restart | VMerge::None, _) => {
+                merge_fill.remove(&c.g);
+            }
+            (VMerge::Continue, _) => {}
+        }
     }
 }
 
@@ -964,11 +971,11 @@ fn finish_table_rows(ctx: &mut Ctx, input: TableRows<'_>) -> TableLayout {
         .collect();
     // Second pass: place cells with their row height, fills and borders.
     let mut out = Vec::with_capacity(rows.len());
-    let mut merge_fill: std::collections::HashMap<usize, Rgb> = std::collections::HashMap::new();
+    let mut merge_fill = HashMap::new();
     for (ri, cells) in rows.into_iter().enumerate() {
+        // Earlier rows still give their fills to continuations when only one row is laid out.
+        note_merge_fills(&mut merge_fill, &cells);
         if only.is_some_and(|(row, _)| row != ri) {
-            // The restart fills of earlier rows still shade the continuation of a merge.
-            note_restart_fills(&mut merge_fill, &cells);
             continue;
         }
         let rh = heights.get(ri).copied().unwrap_or(0.0);
@@ -987,6 +994,7 @@ fn finish_table_rows(ctx: &mut Ctx, input: TableRows<'_>) -> TableLayout {
                     k += 1;
                 }
             }
+            let cell_fill = if c.vmerge == VMerge::Continue { merge_fill.get(&c.g).copied().or(c.fill) } else { c.fill };
             let rect = Rect::new(c.x, 0.0, c.w, span_h);
             if c.vmerge != VMerge::Continue
                 && let Some(f) = c.fill
@@ -1059,11 +1067,18 @@ fn finish_table_rows(ctx: &mut Ctx, input: TableRows<'_>) -> TableLayout {
                     it.turn(tn.turn, ox, oy);
                 }
             }
+            if let Some(fill) = cell_fill {
+                apply_cell_surface(&mut cell_items, story, fill);
+            }
             let content = items.len();
             for mut it in cell_items {
                 it.translate(0.0, dy);
                 items.push(it);
             }
+            let content_end = items.len();
+            let fixed_overflow = t.props.fixed
+                && (c.w - c.margins[1] - c.margins[3] < 4.0
+                    || fixed_cell_object_overflow(items.get(content..content_end).unwrap_or_default(), c.x, c.x + c.w));
             let align = (dy > 0.0).then_some(CellAlign { content: content..items.len(), valign: c.valign, dy, height: align_h });
             let b = c.borders;
             let (x0, x1, y0, y1) = (c.x, c.x + c.w, 0.0, rh);
@@ -1071,22 +1086,20 @@ fn finish_table_rows(ctx: &mut Ctx, input: TableRows<'_>) -> TableLayout {
             // close the way Word draws them instead of leaving a notch at thick borders.
             let half = |o: Option<Border>| o.filter(Border::is_visible).map_or(0.0, |e| crate::display::rule_width(&e) / 2.0);
             let (hx0, hx1) = (x0 - half(b.left), x1 + half(b.right));
+            // A cell's own borders sit on the enclosing surface (parent cell, text box, or page),
+            // not inside its own shading; descendant rules inside `cell_items` already received
+            // `cell_fill` via `apply_cell_surface`.
+            let surface = crate::RuleSurface { story: Some(story), fill: None };
             let top_vis = c.vmerge != VMerge::Continue;
             if top_vis && let Some(e) = b.top.filter(Border::is_visible) {
-                items.push(Placed::Rule { x0: hx0, y0, x1: hx1, y1: y0, border: e });
+                items.push(Placed::Rule { x0: hx0, y0, x1: hx1, y1: y0, border: e, surface });
             }
             let last_of_merge = c.vmerge == VMerge::None || !cont.get(ri + 1).is_some_and(|v| v.contains(&c.g));
             if last_of_merge && let Some(e) = b.bottom.filter(Border::is_visible) {
-                items.push(Placed::Rule { x0: hx0, y0: y1, x1: hx1, y1, border: e });
-            }
-            if c.vmerge == VMerge::Restart {
-                match c.fill {
-                    Some(f) => merge_fill.insert(c.g, f),
-                    None => merge_fill.remove(&c.g),
-                };
+                items.push(Placed::Rule { x0: hx0, y0: y1, x1: hx1, y1, border: e, surface });
             }
             if !last_of_merge && let Some(e) = b.bottom.filter(Border::is_visible) {
-                merge.end.push(Placed::Rule { x0: hx0, y0: y1, x1: hx1, y1, border: e });
+                merge.end.push(Placed::Rule { x0: hx0, y0: y1, x1: hx1, y1, border: e, surface });
             }
             if c.vmerge == VMerge::Continue {
                 let mut left = rh;
@@ -1099,14 +1112,14 @@ fn finish_table_rows(ctx: &mut Ctx, input: TableRows<'_>) -> TableLayout {
                     merge.top.push(Placed::Fill { rect: Rect::new(c.x, 0.0, c.w, left), color: *color });
                 }
                 if let Some(e) = b.top.filter(Border::is_visible) {
-                    merge.top.push(Placed::Rule { x0: hx0, y0, x1: hx1, y1: y0, border: e });
+                    merge.top.push(Placed::Rule { x0: hx0, y0, x1: hx1, y1: y0, border: e, surface });
                 }
             }
             if let Some(e) = b.left.filter(Border::is_visible) {
-                items.push(Placed::Rule { x0, y0, x1: x0, y1, border: e });
+                items.push(Placed::Rule { x0, y0, x1: x0, y1, border: e, surface });
             }
             if let Some(e) = b.right.filter(Border::is_visible) {
-                items.push(Placed::Rule { x0: x1, y0, x1, y1, border: e });
+                items.push(Placed::Rule { x0: x1, y0, x1, y1, border: e, surface });
             }
             items.push(Placed::Cell {
                 rect: Rect::new(c.x, 0.0, c.w, if c.vmerge == VMerge::Continue { rh } else { span_h }),
@@ -1115,9 +1128,10 @@ fn finish_table_rows(ctx: &mut Ctx, input: TableRows<'_>) -> TableLayout {
                 row: ri,
                 cell: ci,
                 story,
-                // A fixed table's cell too narrow for any text (its lines are laid out 4 pt wide)
-                // clips them, as Word does, rather than letting them run past its edges.
-                clip: (exact && c.h > span_h + 0.01) || (t.props.fixed && c.w - c.margins[1] - c.margins[3] < 4.0),
+                // A fixed table clips cell content when the column is too narrow for text (laid
+                // out 4 pt wide) or an inline object (e.g. an image) overflows the cell's edges.
+                clip: (exact && c.h > span_h + 0.01) || fixed_overflow,
+                fill: if c.vmerge == VMerge::Continue { None } else { c.fill },
             });
             let top = c.margins[0] + c.borders.top.filter(Border::is_visible).map_or(0.0, |b| b.width.clamp(0.0, 12.0));
             parts.push(CellPart { top, items: first..items.len(), end, align });
@@ -1132,6 +1146,43 @@ fn finish_table_rows(ctx: &mut Ctx, input: TableRows<'_>) -> TableLayout {
         });
     }
     TableLayout { x, width: total, rows: out }
+}
+
+/// Propagate a cell's shading to descendant rules in the same story that have no closer enclosing
+/// cell shading (paragraphs with `w:pBdr` and nested tables inside the cell). Floating text boxes
+/// anchored in the cell belong to their own story (`StoryRef::Part(_)`) and are left untouched.
+fn apply_cell_surface(items: &mut [Placed], story: StoryRef, fill: Rgb) {
+    for it in items {
+        match it {
+            Placed::Rule { surface, .. } if surface.story == Some(story) && surface.fill.is_none() => {
+                surface.fill = Some(fill);
+            }
+            Placed::Clip { items, .. } => apply_cell_surface(items, story, fill),
+            _ => {}
+        }
+    }
+}
+
+/// Whether any horizontal paragraph line placed in a fixed-layout cell contains an inline object
+/// (such as a picture, shape or chart) that extends past the cell's horizontal edges.
+fn fixed_cell_object_overflow(items: &[Placed], cell_left: f32, cell_right: f32) -> bool {
+    items.iter().any(|it| {
+        let Placed::Lines { x, para, l0, l1, turn: TextDirection::Horizontal, .. } = it else {
+            return false;
+        };
+        para.lines.get(*l0..*l1).into_iter().flatten().any(|line| {
+            (line.c0..line.c1).any(|k| {
+                let Some(cl) = para.clusters.get(k) else { return false };
+                if !matches!(cl.kind, crate::para::ClKind::Object(_)) || cl.adv <= 0.0 {
+                    return false;
+                }
+                let (Some(l), Some(r)) = (line.cl_left(k), line.cl_right(k)) else { return false };
+                let lo = x + l.min(r);
+                let hi = x + l.max(r);
+                lo < cell_left - 0.01 || hi > cell_right + 0.01
+            })
+        })
+    })
 }
 
 /// Split a row at `cut` (points below the row's top) so the part above fits on this page.
@@ -1390,35 +1441,44 @@ fn split_row_with(row: &RowLayout, cut: f32, whole_cells: bool) -> Option<(RowLa
                     a.extend(above.map(|rect| Placed::Fill { rect, color: *color }));
                     b.extend(below.map(|rect| Placed::Fill { rect, color: *color }));
                 }
-                Placed::Cell { rect, covered, table, row: r, cell, story, clip } => {
+                Placed::Cell { rect, covered, table, row: r, cell, story, clip, fill } => {
                     let (above, below) = split_rect(*rect, cut, geo_shift(rect.bottom(), shift));
-                    let cell_at =
-                        |rect| Placed::Cell { rect, covered: *covered, table: table.clone(), row: *r, cell: *cell, story: *story, clip: *clip };
+                    let cell_at = |rect| Placed::Cell {
+                        rect,
+                        covered: *covered,
+                        table: table.clone(),
+                        row: *r,
+                        cell: *cell,
+                        story: *story,
+                        clip: *clip,
+                        fill: *fill,
+                    };
                     a.extend(above.map(cell_at));
                     b.extend(below.map(cell_at));
                 }
-                Placed::Rule { x0, y0, x1, y1, border } => {
+                Placed::Rule { x0, y0, x1, y1, border, surface } => {
+                    let surface = *surface;
                     if (y0 - y1).abs() < 0.01 {
                         // Horizontal: the top edge stays, the bottom edge moves; both fragments close.
                         if *y0 <= 0.01 {
                             a.push(it.clone());
-                            b.push(Placed::Rule { x0: *x0, y0: 0.0, x1: *x1, y1: 0.0, border: *border });
+                            b.push(Placed::Rule { x0: *x0, y0: 0.0, x1: *x1, y1: 0.0, border: *border, surface });
                         } else if *y0 >= row.height - 0.01 {
-                            a.push(Placed::Rule { x0: *x0, y0: cut, x1: *x1, y1: cut, border: *border });
-                            b.push(Placed::Rule { x0: *x0, y0: y0 - rest, x1: *x1, y1: y1 - rest, border: *border });
+                            a.push(Placed::Rule { x0: *x0, y0: cut, x1: *x1, y1: cut, border: *border, surface });
+                            b.push(Placed::Rule { x0: *x0, y0: y0 - rest, x1: *x1, y1: y1 - rest, border: *border, surface });
                         } else if *y0 <= cut {
                             a.push(it.clone());
                         } else {
-                            b.push(Placed::Rule { x0: *x0, y0: y0 - shift, x1: *x1, y1: y1 - shift, border: *border });
+                            b.push(Placed::Rule { x0: *x0, y0: y0 - shift, x1: *x1, y1: y1 - shift, border: *border, surface });
                         }
                     } else {
                         let (t, bt) = (y0.min(*y1), y0.max(*y1));
                         if t < cut {
-                            a.push(Placed::Rule { x0: *x0, y0: t, x1: *x1, y1: bt.min(cut), border: *border });
+                            a.push(Placed::Rule { x0: *x0, y0: t, x1: *x1, y1: bt.min(cut), border: *border, surface });
                         }
                         if bt > cut {
                             let shift = geo_shift(bt, shift);
-                            b.push(Placed::Rule { x0: *x0, y0: (t - shift).max(0.0), x1: *x1, y1: bt - shift, border: *border });
+                            b.push(Placed::Rule { x0: *x0, y0: (t - shift).max(0.0), x1: *x1, y1: bt - shift, border: *border, surface });
                         }
                     }
                 }

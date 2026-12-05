@@ -4,7 +4,7 @@
 
 use wordcraft_doc::control::{ControlKind, ControlLock, ListItem};
 use wordcraft_doc::{Block, ContentControl, Document, StoryRef};
-use wordcraft_docx::{read, write};
+use wordcraft_docx::{read, read_xml, write, write_flat};
 
 const NS: &str = r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml" xmlns:w15="http://schemas.microsoft.com/office/word/2012/wordml""#;
 const ROOT_RELS: &str = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#;
@@ -342,7 +342,7 @@ fn toc_gallery_around_a_toc_whose_heading_is_in_a_block_control_round_trips() {
 #[test]
 fn word_toc_gallery_with_field_end_after_entries_round_trips_without_update() {
     let style = |s: &str, inner: &str| format!(r#"<w:p><w:pPr><w:pStyle w:val="{s}"/></w:pPr>{inner}</w:p>"#);
-    let begin = r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> TOC \o "1-3" \h \z \u </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r>"#;
+    let begin = r#"<w:r><w:fldChar w:fldCharType="begin"><w:ffData><w:name w:val="TocForm1"/><w:enabled/></w:ffData></w:fldChar></w:r><w:r><w:instrText xml:space="preserve"> TOC \o "1-3" \h \z \u </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r>"#;
     let content = format!(
         "{}{}{}<w:p><w:r><w:fldChar w:fldCharType=\"end\"/></w:r></w:p>",
         style("TOCHeading", &t("Contents")),
@@ -357,6 +357,7 @@ fn word_toc_gallery_with_field_end_after_entries_round_trips_without_update() {
         let xml = document_xml(&bytes);
         assert_eq!(xml.matches("<w:sdt>").count(), 1, "pass {pass}: {xml}");
         assert!(xml.contains(r#"<w:docPartGallery w:val="Table of Contents"/>"#), "pass {pass}: {xml}");
+        assert!(xml.contains(r#"<w:name w:val="TocForm1"/>"#), "pass {pass}: {xml}");
         assert!(xml.find("</w:sdt>").unwrap() < xml.rfind(">Chapter One<").unwrap(), "pass {pass}: {xml}");
     }
 }
@@ -391,4 +392,127 @@ fn range_toc_without_control_stays_unwrapped_and_section_break_toc_control_hands
     assert!(d_sect.body[0].as_para().unwrap().section.is_some());
     let xml_sect = document_xml(&write(&d_sect).unwrap());
     assert!(xml_sect.contains("Chapter One") && xml_sect.contains("Section"), "{xml_sect}");
+}
+
+#[test]
+fn table_revisions_round_trip() {
+    let tbl = r#"<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="2880"/><w:gridCol w:w="2880"/></w:tblGrid><w:tr><w:tblPrEx><w:tblW w:w="2880" w:type="dxa"/><w:tblPrExChange w:id="1" w:author="Alice"><w:tblPrEx><w:tblW w:w="1440" w:type="dxa"/></w:tblPrEx></w:tblPrExChange></w:tblPrEx><w:trPr><w:ins w:id="2" w:author="Bob"/></w:trPr><w:tc><w:tcPr><w:tcW w:w="2880" w:type="dxa"/><w:cellIns w:id="3" w:author="Carol"/></w:tcPr><w:p><w:r><w:t>Cell 1</w:t></w:r></w:p></w:tc><w:tc><w:tcPr><w:tcW w:w="2880" w:type="dxa"/><w:cellDel w:id="4" w:author="Dave"/></w:tcPr><w:p><w:r><w:t>Cell 2</w:t></w:r></w:p></w:tc></w:tr><w:tr><w:trPr><w:del w:id="5" w:author="Eve"/></w:trPr><w:tc><w:tcPr><w:tcW w:w="5760" w:type="dxa"/><w:gridSpan w:val="2"/></w:tcPr><w:p><w:r><w:t>Row 2</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"#;
+    let d = read(&package(tbl)).unwrap();
+    let t = d.body[0].as_table().unwrap();
+    let ex = t.rows[0].props.exceptions.as_ref().unwrap();
+    assert_eq!(ex.width, Some(144.0));
+    let ex_ch = ex.fmt_change.as_ref().unwrap();
+    assert_eq!(ex_ch.old.width, Some(72.0));
+    assert_eq!(d.revisions[ex_ch.rev as usize].author, "Alice");
+    assert_eq!(d.revisions[t.rows[0].props.ins.unwrap() as usize].author, "Bob");
+    assert_eq!(d.revisions[t.rows[0].cells[0].props.ins.unwrap() as usize].author, "Carol");
+    assert_eq!(d.revisions[t.rows[0].cells[1].props.del.unwrap() as usize].author, "Dave");
+    assert_eq!(d.revisions[t.rows[1].props.del.unwrap() as usize].author, "Eve");
+    let xml = document_xml(&write(&d).unwrap());
+    assert!(xml.contains(r#"<w:tblPrExChange w:id=""#), "{xml}");
+    assert!(xml.contains(r#"<w:tblPrEx><w:tblW w:w="1440" w:type="dxa"/></w:tblPrEx></w:tblPrExChange>"#), "{xml}");
+    assert!(xml.contains(r#"<w:trPr><w:ins "#), "{xml}");
+    assert!(xml.contains(r#"<w:trPr><w:del "#), "{xml}");
+    assert!(xml.contains(r#"<w:cellIns "#), "{xml}");
+    assert!(xml.contains(r#"<w:cellDel "#), "{xml}");
+}
+
+#[test]
+fn field_result_rpr_change_and_form_field_round_trip() {
+    let fld = r#"<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> REF _Ref1 \h </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:rPr><w:color w:val="auto"/><w:rPrChange w:id="582" w:author="Author"><w:rPr><w:b/></w:rPr></w:rPrChange></w:rPr><w:t>Section </w:t></w:r><w:r><w:rPr><w:i/><w:rPrChange w:id="583" w:author="Author"><w:rPr/></w:rPrChange></w:rPr><w:t>3.1(s)</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>"#;
+    let form_fld = r#"<w:p><w:r><w:fldChar w:fldCharType="begin"><w:ffData><w:name w:val="Field1"/><w:enabled/><w:textInput/></w:ffData></w:fldChar></w:r><w:r><w:instrText xml:space="preserve"> FORMTEXT </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:ins w:id="10" w:author="Alice"><w:r><w:t>Added </w:t></w:r></w:ins><w:r><w:rPr><w:b/><w:rPrChange w:id="11" w:author="Bob"><w:rPr/></w:rPrChange></w:rPr><w:t>Tail</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>"#;
+    let d = read(&package(&format!("{fld}{form_fld}"))).unwrap();
+    let xml = document_xml(&write(&d).unwrap());
+    assert!(xml.contains(r#"<w:name w:val="Field1"/>"#), "{xml}");
+    assert!(xml.contains("Added ") && xml.contains("<w:ins "), "{xml}");
+    assert_eq!(xml.matches("<w:rPrChange ").count(), 3, "{xml}");
+}
+
+#[test]
+fn list_item_omits_empty_display_text_on_round_trip() {
+    let combo = sdt(
+        r#"<w:id w:val="41"/><w:comboBox><w:listItem w:value="Choose an item."/><w:listItem w:displayText="Option A" w:value="a"/></w:comboBox>"#,
+        &t("Choose an item."),
+    );
+    let dropdown = sdt(
+        r#"<w:id w:val="42"/><w:dropDownList><w:listItem w:value="Select one"/><w:listItem w:displayText="Option B" w:value="b"/></w:dropDownList>"#,
+        &t("Select one"),
+    );
+    let docx = package(&p(&format!("{combo}{dropdown}")));
+    let doc = read(&docx).unwrap();
+    let bytes = write(&doc).unwrap();
+    let xml = document_xml(&bytes);
+
+    assert!(!xml.contains(r#"w:displayText="""#), "empty w:displayText must be omitted: {xml}");
+    assert!(xml.contains(r#"<w:listItem w:value="Choose an item."/>"#), "{xml}");
+    assert!(xml.contains(r#"<w:listItem w:displayText="Option A" w:value="a"/>"#), "{xml}");
+    assert!(xml.contains(r#"<w:listItem w:value="Select one"/>"#), "{xml}");
+    assert!(xml.contains(r#"<w:listItem w:displayText="Option B" w:value="b"/>"#), "{xml}");
+
+    let back = read(&bytes).unwrap();
+    assert_eq!(
+        by_id(&back, 41).kind,
+        ControlKind::ComboBox {
+            items: vec![
+                ListItem { display: String::new(), value: "Choose an item.".into() },
+                ListItem { display: "Option A".into(), value: "a".into() }
+            ],
+            last_value: String::new(),
+        }
+    );
+    assert_eq!(
+        by_id(&back, 42).kind,
+        ControlKind::DropDown {
+            items: vec![ListItem { display: String::new(), value: "Select one".into() }, ListItem { display: "Option B".into(), value: "b".into() }],
+            last_value: String::new(),
+        }
+    );
+}
+
+#[test]
+fn list_item_omits_empty_attrs_in_docx_and_write_flat() {
+    let combo = sdt(
+        r#"<w:id w:val="51"/><w:comboBox><w:listItem w:value="Choose an item."/><w:listItem/><w:listItem w:displayText="Option A" w:value="a"/></w:comboBox>"#,
+        &t("Choose an item."),
+    );
+    let dropdown = sdt(r#"<w:id w:val="52"/><w:dropDownList><w:listItem w:value="Select one"/><w:listItem/></w:dropDownList>"#, &t("Select one"));
+    let doc = read(&package(&p(&format!("{combo}{dropdown}")))).unwrap();
+
+    let docx_bytes = write(&doc).unwrap();
+    let docx_xml = document_xml(&docx_bytes);
+    assert!(!docx_xml.contains(r#"w:displayText="""#), "empty w:displayText must be omitted in .docx: {docx_xml}");
+    assert!(!docx_xml.contains(r#"w:value="""#), "empty w:value must be omitted when both empty in .docx: {docx_xml}");
+    assert!(docx_xml.contains(r#"<w:listItem w:value="Choose an item."/>"#), "{docx_xml}");
+    assert!(docx_xml.contains("<w:listItem/>"), "both-empty listItem must serialize as <w:listItem/> in .docx: {docx_xml}");
+    assert!(docx_xml.contains(r#"<w:listItem w:displayText="Option A" w:value="a"/>"#), "{docx_xml}");
+
+    let flat_bytes = write_flat(&doc).unwrap();
+    let flat_xml = std::str::from_utf8(&flat_bytes).unwrap();
+    assert!(flat_xml.starts_with("<?xml") && flat_xml.contains(r#"<?mso-application progid="Word.Document"?>"#), "{flat_xml}");
+    assert!(!flat_xml.contains(r#"w:displayText="""#), "empty w:displayText must be omitted in write_flat: {flat_xml}");
+    assert!(!flat_xml.contains(r#"w:value="""#), "empty w:value must be omitted when both empty in write_flat: {flat_xml}");
+    assert!(flat_xml.contains(r#"<w:listItem w:value="Choose an item."/>"#), "{flat_xml}");
+    assert!(flat_xml.contains("<w:listItem/>"), "both-empty listItem must serialize as <w:listItem/> in write_flat: {flat_xml}");
+    assert!(flat_xml.contains(r#"<w:listItem w:displayText="Option A" w:value="a"/>"#), "{flat_xml}");
+    assert!(flat_xml.contains(r#"<w:listItem w:value="Select one"/>"#), "{flat_xml}");
+
+    let back = read_xml(&flat_bytes).unwrap();
+    assert_eq!(
+        by_id(&back, 51).kind,
+        ControlKind::ComboBox {
+            items: vec![
+                ListItem { display: String::new(), value: "Choose an item.".into() },
+                ListItem { display: String::new(), value: String::new() },
+                ListItem { display: "Option A".into(), value: "a".into() },
+            ],
+            last_value: String::new(),
+        }
+    );
+    assert_eq!(
+        by_id(&back, 52).kind,
+        ControlKind::DropDown {
+            items: vec![ListItem { display: String::new(), value: "Select one".into() }, ListItem { display: String::new(), value: String::new() },],
+            last_value: String::new(),
+        }
+    );
 }

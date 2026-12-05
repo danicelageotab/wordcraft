@@ -577,6 +577,36 @@ fn createdate_inserted_into_opened_file_without_creation_date() {
 }
 
 #[test]
+fn createdate_range_fields_keep_cached_results_and_fill_empty_results() {
+    let props = CharProps::default();
+    let mut doc = wordcraft_doc::Document::new();
+    doc.body = ["2001-02", ""]
+        .into_iter()
+        .map(|cached| {
+            let mut p = wordcraft_doc::Paragraph::new();
+            let start = InlineObject::FieldStart { instr: r#"CREATEDATE \@ "yyyy-MM""#.into(), locked: false, dirty: false, form: String::new() };
+            p.insert_object(0, start, &props).unwrap();
+            if !cached.is_empty() {
+                p.insert_text(p.len(), cached, &props).unwrap();
+            }
+            p.insert_object(p.len(), InlineObject::FieldEnd, &props).unwrap();
+            wordcraft_doc::para_block(p)
+        })
+        .collect();
+    let mut s = Session::new(doc);
+    s.path = Some(std::env::temp_dir().join("range-fields.docx"));
+    s.run("references.updateFields", &json!({"all": true})).unwrap();
+    assert_eq!(s.doc.body[0].as_para().unwrap().plain_text(), "2001-02");
+    assert_eq!(s.doc.body[1].as_para().unwrap().plain_text(), crate::cmd::insert::format_date("yyyy-MM"));
+
+    s.doc.core.created = "2019-06-07".into();
+    s.run("references.updateFields", &json!({"all": true})).unwrap();
+    for block in &s.doc.body {
+        assert_eq!(block.as_para().unwrap().plain_text(), "2019-06");
+    }
+}
+
+#[test]
 fn toc_tabs_ignore_nonentries() {
     let mut s = Session::new(wordcraft_doc::Document::from_text("Before\nContents\nOld\t9\nAfter"));
     let stop = |pos| TabStop { pos, align: TabAlign::Left, leader: TabLeader::None };

@@ -506,7 +506,8 @@ fn comment_ranges(para: Option<&Paragraph>, opts: &DisplayOptions) -> Vec<(usize
                         ranges.push((start, off));
                     }
                 } else if off > 0 {
-                    // The comment started in an earlier paragraph.
+                    // An earlier paragraph opened the range. This prefix subsumes all earlier ranges here.
+                    ranges.clear();
                     ranges.push((0, off));
                 }
             }
@@ -1079,5 +1080,26 @@ mod tests {
         };
         assert!(rect.x > x(0) && (rect.x - x(start + 2 * m)).abs() < 0.01, "highlight starts at the selected text: {rect:?}");
         assert!((rect.right() - x(end)).abs() < 0.01, "highlight ends at the selected text: {rect:?}");
+    }
+
+    #[test]
+    fn replied_comment_draws_one_fill_per_paragraph() {
+        crate::test_fonts();
+        let mut doc = Document::from_text("lead one\ntwo tail");
+        let start = "lead ".len();
+        let end = "two".len();
+        let m = OBJ.len_utf8();
+        for (pos, marker) in [
+            (Pos::body(0, start), InlineObject::CommentStart { id: 0 }),
+            (Pos::body(0, start + m), InlineObject::CommentStart { id: 1 }),
+            (Pos::body(1, end), InlineObject::CommentEnd { id: 0 }),
+            (Pos::body(1, end + m), InlineObject::CommentEnd { id: 1 }),
+        ] {
+            doc.insert_object(&pos, marker, &Default::default()).unwrap();
+        }
+        let layout = crate::layout(&doc, &mut crate::LayoutCache::new(), &Default::default());
+        let draws = crate::display::page_display(&doc, &layout.pages[0], &DisplayOptions::default());
+        let fills = draws.iter().filter(|draw| matches!(draw, Draw::Fill { color, .. } if *color == COMMENT_BG)).count();
+        assert_eq!(fills, 2, "each of the two lines should be shaded once");
     }
 }

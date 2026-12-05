@@ -7,7 +7,7 @@ use super::{
 use wordcraft_doc::para::OBJ;
 
 /// Compare and Combine take the same settings.
-pub(super) const COMPARE_PARAMS: &str = r#"{"path"?: string (revised document), "text"?: string (revised text), "original"?: string (original document; default: this one), "author"?: string (label changes with), "caseChanges"?: bool, "whiteSpace"?: bool, "formatting"?: bool (default true: differences count), "level"?: "word|character" (character: paragraphs over 2000 characters fall back to word; see characterFallback/notHonoured), "showIn"?: "original|revised|new" (revised/new: an untitled document), "moves"|"comments"|"tables"|"headersFooters"|"textBoxes"|"fields"?: bool (accepted; not honoured yet except tables, always compared), "footnotes"?: bool (default true: compare footnotes and endnotes)}"#;
+pub(super) const COMPARE_PARAMS: &str = r#"{"path"?: string (revised document), "data"?: base64 (the revised document's bytes; `path` then only names it), "text"?: string (revised text), "original"?: string (original document; default: this one), "originalData"?: base64 (the original document's bytes; `original` then only names it), "author"?: string (label changes with), "caseChanges"?: bool, "whiteSpace"?: bool, "formatting"?: bool (default true: differences count), "level"?: "word|character" (character: paragraphs over 2000 characters fall back to word; see characterFallback/notHonoured), "showIn"?: "original|revised|new" (revised/new: an untitled document), "moves"|"comments"|"tables"|"headersFooters"|"textBoxes"|"fields"?: bool (accepted; not honoured yet except tables, always compared), "footnotes"?: bool (default true: compare footnotes and endnotes)}"#;
 
 /// What Compare / Combine compares (the More >> settings of Word's dialog).
 struct CompareOptions {
@@ -64,7 +64,7 @@ pub(super) fn compare(s: &mut Session, v: &Value) -> CmdResult {
     let (revised, plain_revised) = if let Some(t) = p::str(v, "text") {
         (Document::from_text(t), true)
     } else if let Some(path) = p::str(v, "path") {
-        (crate::io::open_path(std::path::Path::new(path)).map_err(CmdError::Failed)?, false)
+        (open_side(path, v, "data")?, false)
     } else {
         return Err(CmdError::Params("`path` or `text` of the revised document is required".into()));
     };
@@ -73,7 +73,7 @@ pub(super) fn compare(s: &mut Session, v: &Value) -> CmdResult {
         return Err(CmdError::Params("`showIn` is \"original\", \"revised\" or \"new\"".into()));
     }
     if let Some(path) = p::str(v, "original") {
-        let doc = crate::io::open_path(std::path::Path::new(path)).map_err(CmdError::Failed)?;
+        let doc = open_side(path, v, "originalData")?;
         s.doc = doc;
         s.doc.ensure_nonempty();
         s.note_body_replaced();
@@ -176,6 +176,18 @@ pub(super) fn compare(s: &mut Session, v: &Value) -> CmdResult {
         "notHonoured": not_honoured,
         "characterFallback": char_fallbacks,
     }))
+}
+
+/// One side of the comparison: the document whose bytes `v` holds base64 in `data_key` (the web's
+/// picker hands over bytes, and `path` only names the file, for its format), else the file at `path`.
+fn open_side(path: &str, v: &Value, data_key: &str) -> Result<Document, CmdError> {
+    match p::str(v, data_key) {
+        Some(data) => {
+            let bytes = crate::cmd::insert::base64_decode(data).ok_or_else(|| CmdError::Params(format!("`{data_key}` is not base64")))?;
+            crate::io::open_bytes(path, &bytes).map_err(CmdError::Failed)
+        }
+        None => crate::io::open_path(std::path::Path::new(path)).map_err(CmdError::Failed),
+    }
 }
 
 /// Paired, inserted, and deleted footnote/endnote IDs resolved by [`prepare_notes`].

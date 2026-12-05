@@ -4,12 +4,16 @@
 //! `tools.autocorrect`), so scripts and agents get the same result without them. The Restrict
 //! Editing pane lives in `restrict_pane`.
 
+use std::sync::Arc;
+
 use craft::behavior::{ColumnKey, ColumnWidth, SelectionChange, keyed};
-use craft::host::PickRequest;
+use craft::host::{PickId, PickRequest, Picked};
 use craft::theme::variant::Tone;
 use craft::ui::buttons::Button;
 use craft::ui::choice::{Checkbox, Radio, RadioGroup};
-use craft::ui::contract::{Bind, CollectionEvent, ColumnSpec, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, clicked};
+use craft::ui::contract::{
+    Bind, BodyCx, CollectionEvent, ColumnSpec, Props as _, Remember as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, clicked,
+};
 use craft::ui::dialog::DialogId;
 use craft::ui::display::Text;
 use craft::ui::form::Field;
@@ -85,6 +89,11 @@ pub struct CompareForm {
     pub character_level: bool,
     /// Show changes in: `original`, `revised` or `new`.
     pub show_in: String,
+    /// The files the browser's picker read for `original` and `revised`, while the field still
+    /// names them. Copied from the rows on every pass and never serialised, so the document's
+    /// bytes stay out of the dialog's fields (automation, answers to a parent dialog).
+    #[serde(skip)]
+    picked: [Option<PickedFile>; 2],
 }
 
 impl Default for CompareForm {
@@ -99,6 +108,7 @@ impl Default for CompareForm {
             settings: [true; 10],
             character_level: false,
             show_in: "new".into(),
+            picked: [None, None],
         }
     }
 }
@@ -108,27 +118,133 @@ impl CompareForm {
         CompareForm { combine, author: app.session.author.clone(), ..CompareForm::default() }
     }
 
+    /// Whether a revised document (and, for another file, an original) is chosen.
+    fn ready(&self) -> bool {
+        !self.revised.trim().is_empty() && (self.original_current || !self.original.trim().is_empty())
+    }
+
     /// The `review.compare` / `review.combine` parameters; `None` until a revised document is
-    /// chosen.
+    /// chosen. A document the browser read goes as its bytes (`data`, `originalData`), named by
+    /// the field.
     pub fn params(&self) -> Option<Value> {
-        let revised = self.revised.trim();
-        if revised.is_empty() || (!self.original_current && self.original.trim().is_empty()) {
+        use wordcraft_engine::cmd::insert::base64_encode;
+        if !self.ready() {
             return None;
         }
+        let [original_file, revised_file] = &self.picked;
         let mut v = json!({
-            "path": revised,
+            "path": self.revised.trim(),
             "author": self.author.trim(),
             "level": if self.character_level { "character" } else { "word" },
             "showIn": self.show_in,
         });
+        if let Some(file) = revised_file {
+            v["data"] = json!(base64_encode(&file.bytes));
+        }
         if !self.original_current {
             v["original"] = json!(self.original.trim());
+            if let Some(file) = original_file {
+                v["originalData"] = json!(base64_encode(&file.bytes));
+            }
         }
         for ((key, _), on) in COMPARE_SETTINGS.iter().zip(self.settings) {
             v[*key] = json!(on);
         }
         Some(v)
     }
+}
+
+/// A document the browser's picker read (the web, plain or in a host page's frame): a name but no
+/// path the engine could open, so Compare is given its bytes. The `Arc` keeps the per-pass copies
+/// of the form cheap.
+#[derive(Clone)]
+struct PickedFile {
+    name: String,
+    bytes: Arc<[u8]>,
+}
+
+impl PartialEq for PickedFile {
+    fn eq(&self, other: &Self) -> bool {
+        self.name == other.name && Arc::ptr_eq(&self.bytes, &other.bytes)
+    }
+}
+
+/// The name and size only: the bytes are a user's document.
+impl std::fmt::Debug for PickedFile {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PickedFile").field("name", &self.name).field("bytes", &self.bytes.len()).finish()
+    }
+}
+
+/// What a document row keeps while the dialog shows it (egui's temporary memory, gone when the
+/// dialog closes): the pick it waits for, the file the browser read, and why the last pick failed.
+#[derive(Clone, Default)]
+struct Browsing {
+    ticket: Option<PickId>,
+    file: Option<PickedFile>,
+    problem: Option<String>,
+}
+
+/// A document row's answer on one pass: the path or file name newly picked, and the file the
+/// browser read for the row, if any.
+struct RowPick {
+    picked: Option<String>,
+    file: Option<PickedFile>,
+}
+
+/// The path field and Browse of one document, in the row's `Field` (`cx` is its container).
+/// Browse asks the host's file service itself instead of through `PathRow::pick`, which keeps only
+/// a picked file's name: the desktop answers a path, but the browser's picker answers the file's
+/// bytes, which Compare needs. A pick that could not be made says why under the row.
+fn document_row(ui: &mut Ui, cx: &mut BodyCx<'_>, name: Label, value: &mut String, placeholder: Option<Label>, reason: Option<&Label>) -> RowPick {
+    let mut picked = None;
+    if let Some(ticket) = cx.memory::<Browsing>().ticket
+        && let Some(answer) = cx.take_pick_answer(ticket)
+    {
+        let row = cx.memory::<Browsing>();
+        row.ticket = None;
+        match answer {
+            Picked::Contents(mut files) if !files.is_empty() => {
+                let (name, bytes) = files.swap_remove(0);
+                row.file = Some(PickedFile { name: name.clone(), bytes: Arc::from(bytes) });
+                row.problem = None;
+                picked = Some(name);
+            }
+            Picked::Unavailable(cause) => {
+                row.problem = Some(crate::i18n::fmt(tl!("No file dialog can open: {cause}"), &[("cause", &cause)]));
+            }
+            Picked::Failed(reason) => row.problem = Some(reason),
+            answer => {
+                if let Some(path) = answer.first_path() {
+                    row.file = None;
+                    row.problem = None;
+                    picked = Some(path.to_string_lossy().into_owned());
+                }
+            }
+        }
+    }
+    let mut row = PathRow::new(name, Bind::bound(value));
+    if let Some(placeholder) = placeholder {
+        row = row.placeholder(placeholder);
+    }
+    if let Some(reason) = reason {
+        row = row.browse_reason(reason.clone());
+    }
+    if row.show(ui).browse
+        && let Some(host) = cx.env.host().cloned()
+    {
+        cx.memory::<Browsing>().ticket = Some(host.files().pick(PickRequest::open("document")));
+    }
+    let row = cx.memory::<Browsing>();
+    if let Some(problem) = &row.problem {
+        Notice::new(Tone::Warn, Label::from(problem.clone())).layout(NoticeLayout::Inline).show(ui);
+    }
+    RowPick { picked, file: row.file.clone() }
+}
+
+/// `file`, while `field` still names it: typing another path in the row lets the file go.
+fn named_file(file: Option<PickedFile>, field: &str) -> Option<PickedFile> {
+    file.filter(|f| f.name == field.trim())
 }
 
 impl WordForm for CompareForm {
@@ -141,10 +257,11 @@ impl WordForm for CompareForm {
     }
 
     fn body(&mut self, ui: &mut Ui, _cx: &mut FormCx<'_, '_>, _asks: &mut Vec<Asks>) -> bool {
-        let can = Env::of(ui).view().host().is_some_and(|h| h.files().can_pick());
-        let reason = (!can).then(|| Label::from(tl!("Comparing with another file needs the desktop app.").to_string()));
+        // The desktop's picker answers a path; the browser's (the web app, and GeoSuite's frame)
+        // the file's bytes, which the rows keep. Only an app with no file service can't browse.
+        let reason = Env::of(ui).view().host().is_none().then(|| Label::from(tl!("Comparing with another file needs the desktop app.").to_string()));
         let another = !self.original_current;
-        let (mut original_pick, mut revised_pick): (Option<String>, Option<String>) = (None, None);
+        let (mut original_row, mut revised_row) = (None, None);
         Stack::new().show(ui, |ui, _| {
             if let Some(reason) = &reason {
                 Notice::new(Tone::Neutral, reason.clone()).layout(NoticeLayout::Inline).show(ui);
@@ -159,22 +276,13 @@ impl WordForm for CompareForm {
                     });
                 });
                 // The field greys the row while "This document" is chosen.
-                Field::new(Label::from(tl!("Another file").to_string())).enabled(another).show(ui, |ui, _| {
-                    let mut row = PathRow::new(Label::from(tl!("Another file").to_string()), Bind::bound(&mut self.original))
-                        .placeholder(Label::from(tl!("Another file").to_string()))
-                        .pick(PickRequest::open("document"));
-                    if let Some(r) = &reason {
-                        row = row.browse_reason(r.clone());
-                    }
-                    original_pick = row.show(ui).picked;
+                Field::new(Label::from(tl!("Another file").to_string())).enabled(another).show(ui, |ui, cx| {
+                    let name = Label::from(tl!("Another file").to_string());
+                    original_row = Some(document_row(ui, cx, name.clone(), &mut self.original, Some(name), reason.as_ref()));
                 });
-                Field::new(Label::from(tl!("Revised document").to_string())).show(ui, |ui, _| {
-                    let mut row = PathRow::new(Label::from(tl!("Revised document").to_string()), Bind::bound(&mut self.revised))
-                        .pick(PickRequest::open("document"));
-                    if let Some(r) = &reason {
-                        row = row.browse_reason(r.clone());
-                    }
-                    revised_pick = row.show(ui).picked;
+                Field::new(Label::from(tl!("Revised document").to_string())).show(ui, |ui, cx| {
+                    let name = Label::from(tl!("Revised document").to_string());
+                    revised_row = Some(document_row(ui, cx, name, &mut self.revised, None, reason.as_ref()));
                 });
             });
             Field::new(Label::from(tl!("Label changes with:").to_string())).show(ui, |ui, _| {
@@ -227,14 +335,19 @@ impl WordForm for CompareForm {
             }
         });
         // A picked file replaces what the row shows, as a set.
-        if let Some(path) = original_pick {
-            self.original = path;
-            self.original_current = false;
+        if let Some(RowPick { picked, file }) = original_row {
+            if let Some(path) = picked {
+                self.original = path;
+            }
+            self.picked[0] = named_file(file, &self.original);
         }
-        if let Some(path) = revised_pick {
-            self.revised = path;
+        if let Some(RowPick { picked, file }) = revised_row {
+            if let Some(path) = picked {
+                self.revised = path;
+            }
+            self.picked[1] = named_file(file, &self.revised);
         }
-        self.params().is_some()
+        self.ready()
     }
 
     fn commands(&self) -> Vec<(String, Value)> {
@@ -783,5 +896,158 @@ mod tests {
             compare_status_message(&json!({"changes": 2, "notHonoured": ["tables", "level"]})),
             "Compared: 2 changes (not compared: Tables, Character level)"
         );
+    }
+
+    const ORIGINAL: &str = "Spend under five thousand.\nKeep this.";
+    const REVISED: &str = "Spend under ten thousand.\nKeep this.\nA new line.";
+
+    fn docx(text: &str) -> Vec<u8> {
+        wordcraft_engine::io::save_bytes("x.docx", &wordcraft_doc::Document::from_text(text)).unwrap()
+    }
+
+    /// The Compare dialog open on `text`, over a host whose file service is `files`. Stepped with
+    /// [`frames`](crate::test_harness::frames): the host reaches the dialog's `Env` only through the
+    /// app's frame input, which `run_steps` skips.
+    fn compare_dialog(files: &std::sync::Arc<craft::host::ScriptedFiles>, text: &str) -> egui_kittest::Harness<'static, WordApp> {
+        let host =
+            craft::host::Host::builder(craft::host::AppInfo { id: "wordcraft-test", name: "WordCraft", version: "0" }).files(files.clone()).build();
+        let mut app = app(text).with_host(std::sync::Arc::new(host));
+        app.run("review.compare", json!({})).unwrap();
+        let mut h = crate::test_harness::builder().allow_missing_glyphs().with_size(vec2(1440.0, 900.0)).build_ui_state(
+            |ui, app: &mut WordApp| {
+                let ctx = ui.ctx().clone();
+                crate::test_harness::logic(&ctx, app);
+                app.ui(ui);
+            },
+            app,
+        );
+        steps(&mut h, 4);
+        h
+    }
+
+    fn steps(h: &mut egui_kittest::Harness<'static, WordApp>, n: usize) {
+        crate::test_harness::frames(h, n);
+    }
+
+    /// Presses the `at`th Browse (0: the original's "Another file", 1: the revised document's).
+    fn browse(h: &mut egui_kittest::Harness<'static, WordApp>, at: usize) {
+        use egui_kittest::kittest::Queryable;
+        let buttons: Vec<_> = h.query_all_by_role_and_label(egui::accesskit::Role::Button, "Browse…").collect();
+        assert_eq!(buttons.len(), 2, "a Browse beside each document");
+        buttons[at].click();
+        steps(h, 3);
+    }
+
+    fn form(h: &egui_kittest::Harness<'static, WordApp>) -> CompareForm {
+        h.state().dialog_host.get::<FormHost<CompareForm>>().map(|host| host.form().clone()).expect("the Compare dialog is open")
+    }
+
+    /// Presses OK, then resolves every change with `resolve`; gives the document's text.
+    fn ok_and_resolve(mut h: egui_kittest::Harness<'static, WordApp>, resolve: &str) -> String {
+        use egui_kittest::kittest::Queryable;
+        h.get_by_label("OK").click();
+        steps(&mut h, 4);
+        assert!(h.state().dialog_host.stack().is_empty(), "OK runs the comparison and closes the dialog");
+        let status = h.state().status.as_ref().map(|s| s.text.clone()).unwrap_or_default();
+        assert!(status.starts_with("Compared:"), "{status}");
+        h.state_mut().run(resolve, json!({})).unwrap();
+        h.state().session.doc.plain_text(wordcraft_doc::StoryRef::Body)
+    }
+
+    /// GEOAPP-1759: on the web (and in GeoSuite's frame) the browser's picker answers with the
+    /// file's bytes, not a path. Browse picks the revised document, and OK compares it.
+    #[test]
+    fn compare_picks_the_revised_document_in_the_browser() {
+        use craft::host::{Picked, ScriptedFiles};
+        for (resolve, expect) in [("review.acceptAll", REVISED), ("review.rejectAll", ORIGINAL)] {
+            let files = std::sync::Arc::new(ScriptedFiles::held().in_browser());
+            let mut h = compare_dialog(&files, ORIGINAL);
+            browse(&mut h, 1);
+            assert_eq!(files.requests().iter().map(|r| r.purpose.as_str()).collect::<Vec<_>>(), ["document"], "Browse opens the picker");
+            files.answer(Picked::Contents(vec![("revised.docx".into(), docx(REVISED))]));
+            steps(&mut h, 3);
+            let shown = form(&h);
+            assert_eq!(shown.revised, "revised.docx", "the row shows the picked file");
+            let params = shown.params().expect("OK is enabled");
+            assert!(params.get("data").is_some() && params.get("originalData").is_none(), "the revised document goes as its bytes");
+            // The bytes never reach the dialog's fields (automation, answers to a parent dialog).
+            let fields = serde_json::to_string(&shown).unwrap();
+            assert!(fields.len() < 1000 && !fields.contains(params["data"].as_str().unwrap()), "{fields}");
+            assert_eq!(ok_and_resolve(h, resolve), expect, "{resolve}");
+        }
+    }
+
+    /// GEOAPP-1759: "Another file" as the original is picked the same way, and the bytes of both
+    /// files survive a field set through the dialog's fields (automation) after the picks.
+    #[test]
+    fn compare_picks_both_documents_in_the_browser() {
+        use craft::host::{Picked, ScriptedFiles};
+        use egui_kittest::kittest::Queryable;
+        for (resolve, expect) in [("review.acceptAll", REVISED), ("review.rejectAll", ORIGINAL)] {
+            let files = std::sync::Arc::new(ScriptedFiles::held().in_browser());
+            let mut h = compare_dialog(&files, "The open document, not compared.");
+            // The original's row is off while "This document" is chosen.
+            h.get_by_role_and_label(egui::accesskit::Role::RadioButton, "Another file").click();
+            steps(&mut h, 2);
+            browse(&mut h, 0);
+            files.answer(Picked::Contents(vec![("original.docx".into(), docx(ORIGINAL))]));
+            steps(&mut h, 3);
+            browse(&mut h, 1);
+            files.answer(Picked::Contents(vec![("revised.docx".into(), docx(REVISED))]));
+            steps(&mut h, 3);
+            let shown = form(&h);
+            assert!(!shown.original_current && shown.original == "original.docx", "the original row shows the picked file: {shown:?}");
+            let ctx = h.ctx.clone();
+            let id = h.state().dialog_host.open_dialogs().first().map(|d| d.id).unwrap();
+            h.state_mut().dialog_host.set_json_field(&ctx, id, "author", json!("Reviewer")).unwrap();
+            steps(&mut h, 2);
+            let params = form(&h).params().expect("OK is enabled");
+            assert!(params.get("data").is_some() && params.get("originalData").is_some(), "both documents go as bytes: {:?}", params.get("original"));
+            assert_eq!(params["author"], "Reviewer");
+            assert_eq!(ok_and_resolve(h, resolve), expect, "{resolve}");
+        }
+    }
+
+    /// A pick the browser can't make says why in the dialog instead of doing nothing, and typing
+    /// another name in the row lets a picked file go.
+    #[test]
+    fn compare_says_when_a_document_cannot_be_picked() {
+        use craft::host::{Picked, ScriptedFiles};
+        use egui_kittest::kittest::Queryable;
+        let files = std::sync::Arc::new(ScriptedFiles::held().in_browser());
+        let mut h = compare_dialog(&files, ORIGINAL);
+        browse(&mut h, 1);
+        files.answer(Picked::Unavailable("no picker".into()));
+        steps(&mut h, 3);
+        assert!(h.query_by_label_contains("No file dialog can open: no picker").is_some(), "the dialog says why");
+        assert!(form(&h).params().is_none(), "nothing is chosen, so OK stays off");
+        browse(&mut h, 1);
+        files.answer(Picked::Contents(vec![("revised.docx".into(), docx(REVISED))]));
+        steps(&mut h, 3);
+        assert!(h.query_by_label_contains("No file dialog can open").is_none(), "a good pick clears it");
+        if let Some(host) = h.state_mut().dialog_host.get_mut::<FormHost<CompareForm>>() {
+            host.form_mut().revised = "other.docx".into();
+        }
+        steps(&mut h, 2);
+        assert!(form(&h).params().is_some_and(|p| p.get("data").is_none()), "the field no longer names the picked file");
+    }
+
+    /// The desktop picker answers a path, which the row shows and Compare opens, as before.
+    #[test]
+    fn compare_picks_the_revised_document_by_path_on_the_desktop() {
+        use craft::host::{Picked, ScriptedFiles};
+        let path = std::env::temp_dir().join(format!("wc-1759-revised-{}.docx", std::process::id()));
+        std::fs::write(&path, docx(REVISED)).unwrap();
+        let files = std::sync::Arc::new(ScriptedFiles::held());
+        let mut h = compare_dialog(&files, ORIGINAL);
+        browse(&mut h, 1);
+        files.answer(Picked::Paths(vec![path.clone()]));
+        h.run_steps(3);
+        let params = form(&h).params().expect("OK is enabled");
+        assert_eq!(params["path"], path.to_string_lossy().as_ref());
+        assert!(params.get("data").is_none(), "a path is opened from disk");
+        let text = ok_and_resolve(h, "review.acceptAll");
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(text, REVISED);
     }
 }

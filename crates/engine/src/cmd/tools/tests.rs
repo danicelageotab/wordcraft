@@ -11,6 +11,41 @@ fn compare_marks_changes() {
     assert_eq!(s.doc.plain_text(StoryRef::Body), "The dog sat.\nKeep this.\nNew line here.");
 }
 
+/// GEOAPP-1759: on the web a picked document arrives as bytes, never as a path the engine can open.
+/// Compare reads either side from `data` / `originalData`; the names only give the format.
+#[test]
+fn compare_reads_both_documents_from_bytes() {
+    use crate::cmd::insert::base64_encode;
+    let bytes = |text: &str| base64_encode(&crate::io::save_bytes("x.docx", &Document::from_text(text)).unwrap());
+    let (original, revised) = ("Spend under five thousand.\nKeep this.", "Spend under ten thousand.\nKeep this.\nA new line.");
+    // Names no disk holds: only the bytes can be read.
+    let named = |n: &str| format!("no-such-folder-1759/{n}.docx");
+
+    // Accepting every change gives the revised text, rejecting every change the original's.
+    let check = |start: &str, params: Value| {
+        for (resolve, expect) in [("review.acceptAll", revised), ("review.rejectAll", original)] {
+            let mut s = Session::new(Document::from_text(start));
+            let r = s.run("review.compare", &params).unwrap();
+            assert!(r["changes"].as_u64().unwrap() >= 2, "{r}");
+            s.run(resolve, &json!({})).unwrap();
+            assert_eq!(s.doc.plain_text(StoryRef::Body), expect, "{resolve}");
+        }
+    };
+    // The revised side from bytes, against this document.
+    check(original, json!({"path": named("revised"), "data": bytes(revised)}));
+    // Both sides from bytes ("Another file" as the original): the open document plays no part.
+    check(
+        "The open document, not compared.",
+        json!({"original": named("original"), "originalData": bytes(original), "path": named("revised"), "data": bytes(revised)}),
+    );
+
+    // Bytes that aren't base64 are refused before anything changes.
+    let mut s = Session::new(Document::from_text(original));
+    let e = s.run("review.compare", &json!({"path": named("revised"), "data": "not base64!"})).unwrap_err();
+    assert!(matches!(e, CmdError::Params(_)), "{e:?}");
+    assert_eq!(s.doc.plain_text(StoryRef::Body), original);
+}
+
 /// Top-level body blocks that are empty paragraphs.
 fn empty_paras(s: &Session) -> usize {
     s.doc.body.iter().filter(|b| matches!(b.as_para(), Some(p) if p.is_empty())).count()

@@ -96,9 +96,9 @@ pub(super) fn reply(s: &mut Session, v: &Value) -> CmdResult {
 /// The places just after comment `id`'s start and end markers, when it has both (a comment from
 /// a file may have none).
 fn anchor_ends(s: &Session, id: u32) -> Option<(Pos, Pos)> {
-    let (mut start, mut end) = (None, None);
     let stories = std::iter::once(StoryRef::Body).chain(s.doc.parts.keys().map(|k| StoryRef::Part(*k)));
     for story in stories {
+        let (mut start, mut end) = (None, None);
         for path in s.doc.para_paths(story) {
             let Some(p) = s.doc.para(story, &path) else { continue };
             for o in p.object_offsets() {
@@ -143,7 +143,11 @@ pub(super) fn edit_comment(s: &mut Session, v: &Value) -> CmdResult {
     Ok(json!({"id": id}))
 }
 
-/// The innermost comment whose range holds the caret.
+fn is_thread_root(s: &Session, id: u32) -> bool {
+    s.doc.comments.get(&id).is_some_and(|comment| comment.parent.is_none())
+}
+
+/// The innermost comment thread whose range holds the caret.
 pub fn comment_range_at_caret(s: &Session) -> Option<u32> {
     let f = &s.sel.focus;
     let p = s.doc.para_at(f)?;
@@ -153,7 +157,7 @@ pub fn comment_range_at_caret(s: &Session) -> Option<u32> {
             break;
         }
         match p.object_at(off) {
-            Some(InlineObject::CommentStart { id }) => open.push(*id),
+            Some(InlineObject::CommentStart { id }) if is_thread_root(s, *id) => open.push(*id),
             Some(InlineObject::CommentEnd { id }) => open.retain(|x| x != id),
             _ => {}
         }
@@ -161,13 +165,12 @@ pub fn comment_range_at_caret(s: &Session) -> Option<u32> {
     open.last().copied()
 }
 
-/// Comment anchored around the caret, else the first one in its paragraph.
+/// Comment thread anchored around the caret, else the first one in its paragraph.
 pub(super) fn comment_at_caret(s: &Session) -> Option<u32> {
-    let f = &s.sel.focus;
-    let p = s.doc.para_at(f)?;
     comment_range_at_caret(s).or_else(|| {
+        let p = s.doc.para_at(&s.sel.focus)?;
         p.object_offsets().into_iter().find_map(|o| match p.object_at(o) {
-            Some(InlineObject::CommentStart { id }) | Some(InlineObject::CommentEnd { id }) => Some(*id),
+            Some(InlineObject::CommentStart { id } | InlineObject::CommentEnd { id }) if is_thread_root(s, *id) => Some(*id),
             _ => None,
         })
     })
@@ -313,7 +316,7 @@ pub(super) fn list_comments(s: &mut Session, _: &Value) -> CmdResult {
 }
 
 pub(super) fn nav_comment(s: &mut Session, dir: i32) -> CmdResult {
-    let list: Vec<Pos> = comment_list(s).into_iter().filter_map(|(_, p)| p).collect();
+    let list: Vec<Pos> = comment_list(s).into_iter().filter(|&(id, _)| is_thread_root(s, id)).filter_map(|(_, p)| p).collect();
     // Reading order: the story's place in `shown_stories`, then the place in the story. Part ids
     // follow creation, not reading, so `Pos` order won't do across stories.
     let rank: BTreeMap<StoryRef, usize> = s.doc.shown_stories().into_iter().enumerate().map(|(i, st)| (st, i)).collect();

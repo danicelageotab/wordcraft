@@ -1094,7 +1094,7 @@ fn the_review_rows_need_a_shown_change() {
     assert_menu(&h, &["Accept Insertion", "Reject Insertion"], true);
     h.event(egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() });
     steps(&mut h, 2);
-    h.state_mut().session.view.markup = wordcraft_engine::session::MarkupView::NoMarkup;
+    h.state_mut().session.view.markup = wordcraft_layout::display::MarkupView::NoMarkup;
     steps(&mut h, 2);
     let at = char_point(&mut h, ins.start + 1, 0.5);
     right_click(&mut h, at);

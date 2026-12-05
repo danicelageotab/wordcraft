@@ -1159,6 +1159,37 @@ fn three_commented_words(s: &mut Session) -> [u64; 4] {
     [one, reply, two, three]
 }
 
+#[test]
+fn caret_resolves_and_deletes_the_replied_thread() {
+    let mut s = Session::new(Document::new());
+    let [root, reply, _, _] = three_commented_words(&mut s);
+    // Imported replies can disagree with the root. The caret's toggle must use the root state.
+    s.doc.comments.get_mut(&(reply as u32)).unwrap().resolved = true;
+    let off = body_para(&s).text.find("one").unwrap() + 1;
+    s.run("caret.set", &json!({"pos": {"block": 0, "off": off}})).unwrap();
+    assert_eq!(super::comment_range_at_caret(&s), Some(root as u32));
+    s.run("review.resolveComment", &json!({})).unwrap();
+    assert!(s.doc.comments[&(root as u32)].resolved);
+    assert_eq!(s.run("review.deleteComment", &json!({})).unwrap()["deleted"], json!([root, reply]));
+}
+
+#[test]
+fn comment_navigation_stops_once_per_thread_in_both_directions() {
+    let mut s = Session::new(Document::new());
+    let [first, _, second, third] = three_commented_words(&mut s);
+    let comments = super::comment_list(&s);
+    let anchor = |id| comments.iter().find(|(i, _)| u64::from(*i) == id).unwrap().1.clone().unwrap();
+    s.sel = crate::Selection::caret(anchor(first));
+    for id in [second, third, first] {
+        s.run("review.nextComment", &json!({})).unwrap();
+        assert_eq!(s.sel.focus, anchor(id));
+    }
+    for id in [third, second, first] {
+        s.run("review.previousComment", &json!({})).unwrap();
+        assert_eq!(s.sel.focus, anchor(id));
+    }
+}
+
 /// #7818: Review › Delete › Delete All Resolved Comments deletes each resolved comment with its
 /// replies and their text, and keeps the open ones with their anchors; Undo brings them back.
 #[test]
@@ -1315,6 +1346,26 @@ fn a_reply_is_saved_with_its_parents_range_and_a_reference() {
     s.run("edit.undo", &json!({})).unwrap();
     assert_eq!(s.doc.comments.len(), 1);
     assert_eq!(anchors(&s).len(), 2, "only the parent's anchors are left");
+}
+
+#[test]
+fn reply_does_not_pair_cross_story_comment_markers() {
+    use wordcraft_doc::para::InlineObject;
+    use wordcraft_doc::{Comment, Paragraph, PartKind, Path, Pos, StoryRef, para_block};
+
+    let mut doc = Document::from_text("body");
+    let header = doc.add_part(PartKind::Header, vec![para_block(Paragraph::with_text("header", Default::default()))]);
+    doc.last_section.headers.default = Some(header);
+    let part = doc.add_part(PartKind::Comment, vec![para_block(Paragraph::with_text("root", Default::default()))]);
+    let root = 0;
+    doc.comments.insert(root, Comment { part, ..Default::default() });
+    doc.insert_object(&Pos::body(0, 0), InlineObject::CommentStart { id: root }, &Default::default()).unwrap();
+    let end = Pos { story: StoryRef::Part(header), path: Path::top(0), off: 0 };
+    doc.insert_object(&end, InlineObject::CommentEnd { id: root }, &Default::default()).unwrap();
+    let mut s = Session::new(doc);
+    let reply = s.run("review.reply", &json!({"id": root, "text": "reply"})).unwrap()["id"].as_u64().unwrap() as u32;
+    assert_eq!(s.doc.comments[&reply].parent, Some(root));
+    assert_eq!(anchors(&s), [(StoryRef::Body, root), (StoryRef::Part(header), root)]);
 }
 
 /// A very long reply chain (as a hostile file could hold) is deleted in one pass over the

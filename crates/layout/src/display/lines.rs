@@ -489,23 +489,31 @@ fn comment_ranges(para: Option<&Paragraph>, opts: &DisplayOptions) -> Vec<(usize
     let Some(para) = para.filter(|_| (opts.markup || opts.simple_markup) && opts.revisions.comments) else {
         return Vec::new();
     };
-    let mut open: Option<usize> = None;
+    let (mut depth, mut start) = (0usize, 0usize);
     let mut ranges = Vec::new();
     for off in para.object_offsets() {
         match para.object_at(off) {
-            Some(InlineObject::CommentStart { .. }) => open = open.or(Some(off)),
+            Some(InlineObject::CommentStart { .. }) => {
+                if depth == 0 {
+                    start = off;
+                }
+                depth += 1;
+            }
             Some(InlineObject::CommentEnd { .. }) => {
-                let start = open.take().unwrap_or(0);
-                if start < off {
-                    ranges.push((start, off));
+                if depth > 0 {
+                    depth -= 1;
+                    if depth == 0 && start < off {
+                        ranges.push((start, off));
+                    }
+                } else if off > 0 {
+                    // The comment started in an earlier paragraph.
+                    ranges.push((0, off));
                 }
             }
             _ => {}
         }
     }
-    if let Some(start) = open
-        && start < para.len()
-    {
+    if depth > 0 && start < para.len() {
         ranges.push((start, para.len()));
     }
     ranges
@@ -1033,5 +1041,43 @@ fn equation(items: &[MItem], x: f32, base: f32, alpha: f32, screen: bool, out: &
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{COMMENT_BG, DisplayOptions, Draw, InlineObject};
+    use wordcraft_doc::{Document, Pos, para::OBJ};
+
+    #[test]
+    fn replied_comment_shades_only_the_anchored_text() {
+        crate::test_fonts();
+        let mut doc = Document::from_text("lead shade tail");
+        let start = "lead ".len();
+        let m = OBJ.len_utf8();
+        let end = start + 2 * m + "shade".len();
+        for (off, marker) in [
+            (start, InlineObject::CommentStart { id: 0 }),
+            (start + m, InlineObject::CommentStart { id: 1 }),
+            (end, InlineObject::CommentEnd { id: 0 }),
+            (end + m, InlineObject::CommentEnd { id: 1 }),
+        ] {
+            doc.insert_object(&Pos::body(0, off), marker, &Default::default()).unwrap();
+        }
+        let layout = crate::layout(&doc, &mut crate::LayoutCache::new(), &Default::default());
+        let x = |off| layout.caret(&Pos::body(0, off)).unwrap().x;
+        let draws = crate::display::page_display(&doc, &layout.pages[0], &DisplayOptions::default());
+        let shading: Vec<_> = draws
+            .iter()
+            .filter_map(|draw| match draw {
+                Draw::Fill { rect, color, .. } if *color == COMMENT_BG => Some(*rect),
+                _ => None,
+            })
+            .collect();
+        let [rect] = shading.as_slice() else {
+            panic!("expected one highlight, got {shading:?}");
+        };
+        assert!(rect.x > x(0) && (rect.x - x(start + 2 * m)).abs() < 0.01, "highlight starts at the selected text: {rect:?}");
+        assert!((rect.right() - x(end)).abs() < 0.01, "highlight ends at the selected text: {rect:?}");
     }
 }

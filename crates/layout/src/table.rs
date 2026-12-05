@@ -996,19 +996,9 @@ fn finish_table_rows(ctx: &mut Ctx, input: TableRows<'_>) -> TableLayout {
             }
             let cell_fill = if c.vmerge == VMerge::Continue { merge_fill.get(&c.g).copied().or(c.fill) } else { c.fill };
             let rect = Rect::new(c.x, 0.0, c.w, span_h);
-            if c.vmerge != VMerge::Continue
-                && let Some(f) = c.fill
-            {
-                items.push(Placed::Fill { rect, color: f });
-            }
-            // Its background picture, over the shading and under the text, cut off at its edges.
-            if c.vmerge != VMerge::Continue
-                && let Some(pic) = t.rows.get(ri).and_then(|r| r.cells.get(ci)).and_then(|cell| cell.props.picture.as_deref())
-            {
-                let images = cell_picture(pic, rect, story, path);
-                if !images.is_empty() {
-                    items.push(Placed::Clip { rect, spin: wordcraft_geom::Spin::default(), items: images });
-                }
+            if c.vmerge != VMerge::Continue {
+                let picture = t.rows.get(ri).and_then(|r| r.cells.get(ci)).and_then(|cell| cell.props.picture.as_deref());
+                place_cell_background(&mut items, rect, c.fill, picture, story, path);
             }
             // Behind-text frames count towards vertical alignment even without inline content.
             // They do not increase the row's flow height.
@@ -1146,6 +1136,26 @@ fn finish_table_rows(ctx: &mut Ctx, input: TableRows<'_>) -> TableLayout {
         });
     }
     TableLayout { x, width: total, rows: out }
+}
+
+/// Paint the shading first, then the picture clipped to the cell, below the text.
+fn place_cell_background(
+    items: &mut Vec<Placed>,
+    rect: Rect,
+    fill: Option<Rgb>,
+    picture: Option<&wordcraft_doc::props::CellPicture>,
+    story: StoryRef,
+    path: &[u32],
+) {
+    if let Some(color) = fill {
+        items.push(Placed::Fill { rect, color });
+    }
+    if let Some(pic) = picture {
+        let images = cell_picture(pic, rect, story, path);
+        if !images.is_empty() {
+            items.push(Placed::Clip { rect, spin: wordcraft_geom::Spin::default(), items: images });
+        }
+    }
 }
 
 /// Propagate a cell's shading to descendant rules in the same story that have no closer enclosing

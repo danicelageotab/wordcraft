@@ -529,6 +529,12 @@ fn remap_table_props(mut t: &mut wordcraft_doc::props::TableProps, remap: &[Opti
 
 fn collect_row_props(mut r: &wordcraft_doc::props::RowProps, f: &mut impl FnMut(u32) -> bool) {
     loop {
+        if let Some(i) = r.ins {
+            f(i);
+        }
+        if let Some(i) = r.del {
+            f(i);
+        }
         if let Some(ex) = r.exceptions.as_deref() {
             collect_table_props(ex, f);
         }
@@ -543,6 +549,8 @@ fn collect_row_props(mut r: &wordcraft_doc::props::RowProps, f: &mut impl FnMut(
 fn remap_row_props(mut r: &mut wordcraft_doc::props::RowProps, remap: &[Option<u32>]) -> bool {
     let mut changed = false;
     loop {
+        changed |= remap_opt_rev(&mut r.ins, remap);
+        changed |= remap_opt_rev(&mut r.del, remap);
         if let Some(ex) = r.exceptions.as_deref_mut() {
             changed |= remap_table_props(ex, remap);
         }
@@ -553,7 +561,14 @@ fn remap_row_props(mut r: &mut wordcraft_doc::props::RowProps, remap: &[Option<u
 }
 
 fn collect_cell_props(mut c: &wordcraft_doc::props::CellProps, f: &mut impl FnMut(u32) -> bool) {
-    while let Some(ch) = c.fmt_change.as_deref() {
+    loop {
+        if let Some(i) = c.ins {
+            f(i);
+        }
+        if let Some(i) = c.del {
+            f(i);
+        }
+        let Some(ch) = c.fmt_change.as_deref() else { break };
         if !f(ch.rev) {
             break;
         }
@@ -563,7 +578,10 @@ fn collect_cell_props(mut c: &wordcraft_doc::props::CellProps, f: &mut impl FnMu
 
 fn remap_cell_props(mut c: &mut wordcraft_doc::props::CellProps, remap: &[Option<u32>]) -> bool {
     let mut changed = false;
-    while let Some(old) = step_prop_change(&mut c.fmt_change, remap, &mut changed) {
+    loop {
+        changed |= remap_opt_rev(&mut c.ins, remap);
+        changed |= remap_opt_rev(&mut c.del, remap);
+        let Some(old) = step_prop_change(&mut c.fmt_change, remap, &mut changed) else { break };
         c = old;
     }
     changed

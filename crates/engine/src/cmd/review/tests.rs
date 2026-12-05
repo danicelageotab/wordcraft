@@ -2028,6 +2028,38 @@ fn accept_and_reject_all_keep_surviving_header_ruby_revision_valid() {
     }
 }
 
+#[test]
+fn accept_and_reject_all_keep_table_revisions_in_saved_building_blocks() {
+    use std::sync::Arc;
+    use wordcraft_doc::{Block, BuildingBlock, Revision, RevisionKind, Table};
+
+    let mut doc = Document::from_text("Body");
+    for (kind, author) in [(RevisionKind::Format, "Unreferenced"), (RevisionKind::Insert, "Row author"), (RevisionKind::Delete, "Cell author")] {
+        doc.revisions.push(Revision::new(kind, author, "2026-11-29T00:00:00Z"));
+    }
+    let mut table = Table::new(2, 2, 240.0);
+    table.rows[0].props.ins = Some(1);
+    table.rows[0].cells[0].props.del = Some(2);
+    table.rows[1].props.del = Some(2);
+    table.rows[1].cells[0].props.ins = Some(1);
+    doc.glossary.push(BuildingBlock { name: "Saved table".into(), blocks: vec![Arc::new(Block::Table(table))], ..Default::default() });
+
+    for cmd in ["review.acceptAll", "review.rejectAll"] {
+        let mut s = Session::new(doc.clone());
+        s.run(cmd, &json!({})).unwrap();
+        assert_eq!(s.doc.revisions.len(), 2, "{cmd}: only the unreferenced entry is dropped");
+        let rows = &s.doc.glossary[0].blocks[0].as_table().unwrap().rows;
+        for (id, author) in [
+            (rows[0].props.ins, "Row author"),
+            (rows[0].cells[0].props.del, "Cell author"),
+            (rows[1].props.del, "Cell author"),
+            (rows[1].cells[0].props.ins, "Row author"),
+        ] {
+            assert_eq!(s.doc.revisions[id.unwrap() as usize].author, author, "{cmd}: saved change keeps its author");
+        }
+    }
+}
+
 /// #8129: Surviving revision references across footer, footnote, comment, and text-box stories
 /// (including shared indices and ContentControl run_props) remain valid and compacted after both
 /// Accept All and Reject All, and repeated resolution is idempotent.

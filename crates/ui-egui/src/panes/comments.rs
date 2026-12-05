@@ -210,6 +210,7 @@ fn reply_field(app: &mut WordApp, ui: &mut Ui, document: u64, id: u32) -> bool {
         .id(field)
         .lines(FIELD_LINES)
         .max_lines(COMMENT_ROWS)
+        .submits()
         .submit_key(SubmitKey::Enter)
         .sizing(Sizing::FillWidth)
         .placeholder(tl!("Write a reply").to_owned())

@@ -46,6 +46,31 @@ fn compare_reads_both_documents_from_bytes() {
     assert_eq!(s.doc.plain_text(StoryRef::Body), original);
 }
 
+/// GEOAPP-1759: a document Compare was handed as bytes never lands in a recorded macro or in
+/// Repeat: replaying the step opens the file by name, which here doesn't exist, so it says so.
+#[test]
+fn compare_keeps_picked_bytes_out_of_macros_and_repeat() {
+    use crate::cmd::insert::base64_encode;
+    let bytes = |text: &str| base64_encode(&crate::io::save_bytes("x.docx", &Document::from_text(text)).unwrap());
+    let (original, revised) = (bytes("Spend under five thousand."), bytes("Spend under ten thousand."));
+    let mut s = Session::new(Document::from_text("The open document."));
+    s.run("tools.recordMacro", &json!({"name": "cmp"})).unwrap();
+    let params = json!({"original": "no-such-folder-1759/original.docx", "originalData": original, "path": "no-such-folder-1759/revised.docx", "data": revised});
+    s.run("review.compare", &params).unwrap();
+    s.run("tools.recordMacro", &json!({})).unwrap();
+
+    let listed = s.run("tools.macros", &json!({})).unwrap();
+    let step = &listed["cmp"][0];
+    assert_eq!(step["command"], "review.compare");
+    assert_eq!(step["params"]["path"], "no-such-folder-1759/revised.docx", "the names stay");
+    assert_eq!(step["params"]["original"], "no-such-folder-1759/original.docx");
+    let listed = listed.to_string();
+    assert!(!listed.contains(&original) && !listed.contains(&revised), "{listed}");
+    let (_, repeat) = s.last_command.clone().expect("Compare can be repeated");
+    assert!(repeat.get("data").is_none() && repeat.get("originalData").is_none(), "{repeat}");
+    assert!(s.run("edit.repeat", &json!({})).is_err(), "Repeat opens the file by name, and there is none");
+}
+
 /// Top-level body blocks that are empty paragraphs.
 fn empty_paras(s: &Session) -> usize {
     s.doc.body.iter().filter(|b| matches!(b.as_para(), Some(p) if p.is_empty())).count()

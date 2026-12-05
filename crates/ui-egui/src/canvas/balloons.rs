@@ -31,7 +31,7 @@ struct BalloonItems {
 
 /// Comment balloons in the markup area right of each page, joined to their anchors, with each comment's replies in
 /// its card. Clicking a card selects it, like Word: a double click makes its text editable in place, with Reply, Resolve and
-/// Delete (the same commands as the Comments pane).
+/// Delete (the same commands as the Comments pane), and a drag across its text selects the card and that text at once.
 pub(crate) fn balloons(app: &mut WordApp, ui: &mut Ui, out: &craft::pages::ui::PageViewOutput, layout: &DocLayout) {
     app.canvas.balloon_rects.clear();
     let mw = markup_width(app);
@@ -64,6 +64,126 @@ pub(crate) fn balloons(app: &mut WordApp, ui: &mut Ui, out: &craft::pages::ui::P
         apply(app, &cards, edit);
     }
     open_edit_on_double_click(app, ui);
+    drag_to_select(app, ui, &cards);
+}
+
+/// A press-drag that began on a comment card's text (GEOAPP-1826), kept in egui temp memory between passes.
+#[derive(Clone, Copy, Debug)]
+enum DragPick {
+    /// The primary button went down at `at` on comment `id`'s card: still a click until the pointer moves.
+    Pressed { id: u32, at: Pos2 },
+    /// The drag selected the card and opened its comment in the inline editor; `seen` once the editor has had the
+    /// keyboard for a pass.
+    Opened { id: u32, at: Pos2, seen: bool },
+}
+
+/// A drag across a card's text selects the card and the dragged text at once, as in Word, so Ctrl+C copies part of a
+/// comment with no double click first. The press only notes the card, so a click stays a click.
+fn drag_to_select(app: &mut WordApp, ui: &Ui, cards: &[Card]) {
+    // A pass that shows no card (one of the frame's extra layout passes) leaves the gesture as it is.
+    if app.canvas.balloon_rects.is_empty() {
+        return;
+    }
+    let key = egui::Id::unique("wordcraft.balloons.dragPick");
+    let ctx = ui.ctx().clone();
+    let (pressed, down, at) = ui.input(|i| (i.pointer.primary_pressed(), i.pointer.primary_down(), i.pointer.interact_pos()));
+    let next = match ctx.data(|d| d.get_temp::<DragPick>(key)) {
+        _ if pressed => at.and_then(|at| Some(DragPick::Pressed { id: pressed_card(app, cards, at)?, at })),
+        _ if !down => None,
+        Some(pick) => drag_pick(app, ui, cards, pick),
+        None => None,
+    };
+    ctx.data_mut(|d| match next {
+        Some(pick) => {
+            d.insert_temp(key, pick);
+        }
+        None => {
+            d.remove::<DragPick>(key);
+        }
+    });
+}
+
+/// The comment card under a press at `at` whose text a drag may select: one not already open for editing, where
+/// comments can change.
+fn pressed_card(app: &WordApp, cards: &[Card], at: Pos2) -> Option<u32> {
+    let id = app.canvas.balloon_rects.iter().find(|(_, r)| r.contains(at)).map(|(id, _)| *id)?;
+    let editing = app.canvas.comments.editing.as_ref().and_then(|(t, ..)| app_id(*t));
+    let comment = cards.iter().any(|c| matches!(&c.what, What::Thread(t) if t.id == thread_id(id)));
+    (comment && editing != Some(id) && crate::app::command_board::command_enabled(app, "review.editComment")).then_some(id)
+}
+
+/// One pass of a drag that began on a card's text; the gesture's next state, `None` once it is over.
+fn drag_pick(app: &mut WordApp, ui: &Ui, cards: &[Card], pick: DragPick) -> Option<DragPick> {
+    let ctx = ui.ctx();
+    match pick {
+        DragPick::Pressed { id, at } => {
+            let slop = ctx.options(|o| o.input_options.max_click_dist);
+            let moved = ui.input(|i| i.pointer.interact_pos()).is_some_and(|p| p.distance(at) > slop);
+            if !moved {
+                return Some(pick);
+            }
+            // A field under the press (the selected card's reply box) already selects its own text.
+            let card = app.canvas.balloon_rects.iter().find(|(i, _)| *i == id).map(|(_, r)| *r)?;
+            let field = ctx.memory(|m| m.focused()).and_then(|f| ctx.read_response(f));
+            if field.is_some_and(|f| ctx.is_being_dragged(f.id) && card.contains_rect(f.rect) && f.rect.contains(at)) {
+                return None;
+            }
+            // Select the card as a click does, and open its comment in the editor as a double click does.
+            select_card(app, cards, thread_id(id));
+            let c = app.session.doc.comments.get(&id)?;
+            let text = app.session.doc.plain_text(StoryRef::Part(c.part));
+            app.canvas.comments.edit(thread_id(id), 0, text);
+            Some(DragPick::Opened { id, at, seen: false })
+        }
+        DragPick::Opened { id, at, seen } => {
+            let card = app.canvas.balloon_rects.iter().find(|(i, _)| *i == id).map(|(_, r)| *r)?;
+            let field = ctx.memory(|m| m.focused()).and_then(|f| ctx.read_response(f)).filter(|f| card.contains_rect(f.rect));
+            let Some(field) = field else { return Some(pick) };
+            // The pass the editor takes the keyboard puts its caret at the end: set the anchor after it.
+            if !seen {
+                return Some(DragPick::Opened { id, at, seen: true });
+            }
+            let text = app.canvas.comments.editing.as_ref().map(|(.., text)| text.clone())?;
+            let Some(anchor) = char_at(ui, &text, field.rect, at) else {
+                // The press was on the card's header or a reply: the card stays selected, with no edit open.
+                app.canvas.comments.editing = None;
+                return None;
+            };
+            let mut state = egui::text_edit::TextEditState::load(ctx, field.id).unwrap_or_default();
+            state.cursor.set_char_range(Some(egui::text::CCursorRange::one(anchor)));
+            state.store(ctx, field.id);
+            // egui's text field extends the selection to the pointer each pass until the button is released.
+            ctx.set_dragged_id(field.id);
+            None
+        }
+    }
+}
+
+/// The character of `text` under `at` in the editor `field`, laid out as the card painted it (the body role, wrapped at
+/// the field's width); `None` when `at` is not on the field. The editor's text sits inside its padding, a little right
+/// of and below where the card painted it, so a press within half a line of the field counts as on it.
+fn char_at(ui: &Ui, text: &str, field: egui::Rect, at: Pos2) -> Option<egui::text::CCursor> {
+    use craft::ui::primitives::{Draw, DrawEnv, PaintRecord, TextRun, Wrap};
+    let env = Env::of(ui);
+    let record = std::cell::RefCell::new(PaintRecord::default());
+    let draw_env = DrawEnv { tokens: &env.tokens, direction: env.direction, ink: craft::ui::style::Ink::OnPanel, mark: Default::default() };
+    let draw = Draw::new(ui.painter(), &record, draw_env);
+    let layout = draw.layout(&TextRun::new(text).role(craft::ui::style::TypeRole::Body).wrap(Wrap::Wrap), field.width());
+    let line = layout.galley.rows.first().map_or(0.0, |r| r.row.size.y);
+    field.expand(line / 2.0).contains(at).then(|| layout.galley.cursor_from_pos(at - field.min))
+}
+
+/// Selects comment thread `thread`'s card and puts the document caret at its anchor, as a click on the card does.
+fn select_card(app: &mut WordApp, cards: &[Card], thread: ThreadId) {
+    let Some(id) = app_id(thread) else { return };
+    focus_balloon(app, id);
+    let pos = cards.iter().find_map(|c| match &c.what {
+        What::Thread(t) if t.id == thread => Some(c.pos.clone()),
+        _ => None,
+    });
+    if let Some(pos) = pos {
+        app.session.set_selection(wordcraft_engine::Selection::caret(pos));
+    }
 }
 
 /// A double click on the selected card's own text opens its comment for editing, as craft's comments pane does. A click
@@ -90,15 +210,7 @@ fn apply(app: &mut WordApp, cards: &[Card], edit: CommentEdit) {
     match edit {
         CommentEdit::Select(threads) => {
             let Some(thread) = threads.first().copied() else { return };
-            let Some(id) = app_id(thread) else { return };
-            focus_balloon(app, id);
-            let pos = cards.iter().find_map(|c| match &c.what {
-                What::Thread(t) if t.id == thread => Some(c.pos.clone()),
-                _ => None,
-            });
-            if let Some(pos) = pos {
-                app.session.set_selection(wordcraft_engine::Selection::caret(pos));
-            }
+            select_card(app, cards, thread);
         }
         CommentEdit::Edit { thread, index, text, .. } => {
             let Some(id) = app_id(thread).and_then(|t| message_id(app, t, index)) else { return };

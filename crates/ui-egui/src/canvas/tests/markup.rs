@@ -551,6 +551,56 @@ fn comment_fields_are_read_only_where_comments_cant_change() {
     assert_eq!(comment_text(h.state(), id), "Original");
 }
 
+/// GEOAPP-1826: a drag across the text of a balloon that isn't selected selects the card and the dragged text at once,
+/// as in Word, and Ctrl+C copies just that. Clicking away afterwards changes nothing: the comment, the undo depth and
+/// the drafts stay as they were.
+#[test]
+fn dragging_across_a_balloons_text_selects_and_copies_it() {
+    use egui::accesskit::Role;
+    let (mut h, id) = comment_harness();
+    // The inline editor's field sits where the card paints its text: find it, then leave the card unselected.
+    click_balloon(&mut h, id);
+    let field = h
+        .query_by_role_and_label(Role::MultilineTextInput, "Edit")
+        .or_else(|| h.query_by_role_and_label(Role::TextInput, "Edit"))
+        .map(|n| n.rect())
+        .expect("the comment's editor is shown");
+    h.state_mut().canvas.comments.editing = None;
+    h.state_mut().canvas.comments.selected = craft::behavior::Selection::default();
+    // Let the clicks age out, so the drag's press is a first press.
+    steps(&mut h, 40);
+    assert_eq!(h.state().canvas.selected_balloon(), None, "no card is selected before the drag");
+    let depth = h.state().session.undo_depth();
+
+    let from = field.left_top() + vec2(1.0, 6.0);
+    drag_between(&mut h, from, from + vec2(36.0, 0.0));
+    assert_eq!(h.state().canvas.selected_balloon(), Some(id), "the drag selected the card");
+    let focused = h.ctx.memory(|m| m.focused()).expect("the comment's text has the keyboard");
+    let range = egui::text_edit::TextEditState::load(&h.ctx, focused).and_then(|s| s.cursor.char_range()).expect("a text selection");
+    let [start, end] = range.sorted_cursors().map(|c| c.index.0);
+    assert_eq!(start, 0, "the selection starts where the drag did");
+    assert!((1.."Original".len()).contains(&end), "the drag selected the first characters: {start}..{end}");
+
+    h.event(egui::Event::Copy);
+    h.app_frame();
+    let copied: Vec<String> = h
+        .output()
+        .platform_output
+        .commands
+        .iter()
+        .filter_map(|c| match c {
+            egui::OutputCommand::CopyText(t) => Some(t.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(copied, vec!["Original"[..end].to_string()], "Ctrl+C copied the dragged text");
+
+    leave_field(&mut h);
+    assert_eq!(comment_text(h.state(), id), "Original", "the comment is unchanged");
+    assert_eq!(h.state().session.undo_depth(), depth, "no undo step");
+    assert!(!crate::panes::has_comment_drafts(h.state()), "and no draft is pending");
+}
+
 // ---------------------------------------------------------------------------------------
 // The context menu
 // ---------------------------------------------------------------------------------------

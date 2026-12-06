@@ -224,7 +224,7 @@ pub(crate) fn table_styles(ui: &mut Ui, app: &mut WordApp) {
         .styles
         .styles
         .iter()
-        .filter(|s| s.kind == wordcraft_doc::StyleKind::Table && !s.hidden)
+        .filter(|s| s.kind == wordcraft_doc::StyleKind::Table && !s.is_hidden())
         .map(|s| (s.builtin, s.id.clone(), crate::i18n::style_name(s)))
         .collect();
     styles.sort_by_key(|(builtin, _, _)| *builtin);

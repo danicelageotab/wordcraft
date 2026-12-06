@@ -207,7 +207,7 @@ impl ListForm {
             .styles
             .styles
             .iter()
-            .filter(|st| st.kind == wordcraft_doc::StyleKind::Paragraph && !st.hidden)
+            .filter(|st| st.kind == wordcraft_doc::StyleKind::Paragraph && !st.is_hidden())
             .map(|st| (st.id.clone(), st.name.clone()))
             .collect();
         styles.sort_by(|a, b| a.1.cmp(&b.1));

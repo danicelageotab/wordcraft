@@ -340,6 +340,7 @@ impl TableStyleParts {
         self.band_chr.overlay(&patch.band_chr);
         self.fill = patch.fill.or(self.fill);
         self.cell_margins = patch.cell_margins.or(self.cell_margins);
+        self.indent = patch.indent.or(self.indent);
         self.header_fill = patch.header_fill.or(self.header_fill);
         self.header_chr.overlay(&patch.header_chr);
         self.band_fill = patch.band_fill.or(self.band_fill);
@@ -444,6 +445,10 @@ impl TableStyleParts {
 }
 
 impl Style {
+    /// Whether the style is hidden from UI galleries and lists (`w:semiHidden` or `w:hidden`).
+    pub fn is_hidden(&self) -> bool {
+        self.hidden || self.permanently_hidden
+    }
     /// Table style part `p` as this style alone sets it (the whole table's text formatting and
     /// paragraph alignment are the style's own).
     pub fn table_part(&self, p: TablePart) -> PartFormat {
@@ -807,7 +812,7 @@ impl StyleSheet {
     }
     /// The Quick Styles gallery, in priority order.
     pub fn gallery(&self) -> Vec<&Style> {
-        let mut v: Vec<&Style> = self.styles.iter().filter(|s| s.quick && !s.hidden && !s.permanently_hidden && s.kind != StyleKind::Table).collect();
+        let mut v: Vec<&Style> = self.styles.iter().filter(|s| s.quick && !s.is_hidden() && s.kind != StyleKind::Table).collect();
         v.sort_by_key(|s| (s.priority.unwrap_or(99), s.name.clone()));
         v
     }
@@ -1139,6 +1144,49 @@ mod tests {
             g.based_on = Some("RedGrid".into());
         }
         assert!(s.table_style("RedGrid").is_some());
+    }
+
+    /// Table style `indent` (`w:tblInd`) inherits along `based_on` chains and can be overridden.
+    #[test]
+    fn table_style_inherits_and_overrides_indent() {
+        let mut s = StyleSheet::builtin();
+        s.upsert(Style {
+            id: "IndentedBase".into(),
+            kind: StyleKind::Table,
+            based_on: Some("TableGrid".into()),
+            table: Some(TableStyleParts { indent: Some(18.0), ..Default::default() }),
+            ..Default::default()
+        });
+        s.upsert(Style {
+            id: "IndentedChild".into(),
+            kind: StyleKind::Table,
+            based_on: Some("IndentedBase".into()),
+            table: Some(TableStyleParts { header_fill: Some(Rgb(0x10, 0x20, 0x30)), ..Default::default() }),
+            ..Default::default()
+        });
+        s.upsert(Style {
+            id: "IndentedOverride".into(),
+            kind: StyleKind::Table,
+            based_on: Some("IndentedBase".into()),
+            table: Some(TableStyleParts { indent: Some(36.0), ..Default::default() }),
+            ..Default::default()
+        });
+        assert_eq!(s.table_style("IndentedChild").unwrap().parts.indent, Some(18.0));
+        assert_eq!(s.table_style("IndentedOverride").unwrap().parts.indent, Some(36.0));
+    }
+
+    /// `Style::is_hidden` and `StyleSheet::gallery` treat both `w:semiHidden` and `w:hidden` as hidden.
+    #[test]
+    fn style_is_hidden_covers_permanently_hidden() {
+        let mut s = StyleSheet::empty();
+        s.upsert(Style { id: "Visible".into(), name: "Visible".into(), quick: true, ..Default::default() });
+        s.upsert(Style { id: "Semi".into(), name: "Semi".into(), quick: true, hidden: true, ..Default::default() });
+        s.upsert(Style { id: "Perm".into(), name: "Perm".into(), quick: true, permanently_hidden: true, ..Default::default() });
+        assert!(!s.get("Visible").unwrap().is_hidden());
+        assert!(s.get("Semi").unwrap().is_hidden());
+        assert!(s.get("Perm").unwrap().is_hidden());
+        let ids: Vec<&str> = s.gallery().iter().map(|st| st.id.as_str()).collect();
+        assert_eq!(ids, vec!["Visible"]);
     }
 
     /// Derived style ids strip non-alphanumeric characters and append a counter when taken.

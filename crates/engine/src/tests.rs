@@ -10108,6 +10108,44 @@ fn style_visibility_round_trips_through_docx() {
     assert!(s.doc.styles.get("Heading4").is_some_and(|h| !h.quick), "undoable");
 }
 
+#[test]
+fn permanently_hidden_style_visibility_is_consistent() {
+    use wordcraft_doc::{Style, StyleKind};
+    let mut s = s();
+    for id in ["PermA", "PermB"] {
+        Arc::make_mut(&mut s.doc.styles).upsert(Style {
+            id: id.into(),
+            name: id.into(),
+            kind: StyleKind::Paragraph,
+            quick: true,
+            hidden: false,
+            permanently_hidden: true,
+            ..Default::default()
+        });
+    }
+    let list = run(&mut s, "styles.manage", json!({}));
+    let find_entry = |v: &serde_json::Value, id: &str| v.as_array().unwrap().iter().find(|x| x["id"] == id).unwrap().clone();
+    let a = find_entry(&list, "PermA");
+    assert_eq!((a["inGallery"].as_bool(), a["hidden"].as_bool()), (Some(false), Some(true)));
+    assert!(!s.doc.styles.gallery().iter().any(|st| st.id == "PermA" || st.id == "PermB"));
+
+    // Removing from gallery alone preserves permanently_hidden and reports hidden: true.
+    let r = run(&mut s, "styles.setVisibility", json!({"style": "PermA", "gallery": false}));
+    assert_eq!((r["inGallery"].as_bool(), r["hidden"].as_bool()), (Some(false), Some(true)));
+    assert!(s.doc.styles.get("PermA").unwrap().permanently_hidden);
+
+    // Unhiding explicitly clears permanently_hidden.
+    let r = run(&mut s, "styles.setVisibility", json!({"style": "PermA", "hidden": false}));
+    assert_eq!((r["inGallery"].as_bool(), r["hidden"].as_bool()), (Some(false), Some(false)));
+    assert!(!s.doc.styles.get("PermA").unwrap().is_hidden());
+
+    // Adding to gallery clears permanently_hidden as well.
+    let r = run(&mut s, "styles.setVisibility", json!({"style": "PermB", "gallery": true}));
+    assert_eq!((r["inGallery"].as_bool(), r["hidden"].as_bool()), (Some(true), Some(false)));
+    assert!(!s.doc.styles.get("PermB").unwrap().is_hidden());
+    assert!(s.doc.styles.gallery().iter().any(|st| st.id == "PermB"));
+}
+
 /// #548: `.xml` saves a Word XML Document (Flat OPC) and opens it again; other XML is refused.
 #[test]
 fn word_xml_saves_and_opens_through_io() {

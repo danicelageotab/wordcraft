@@ -224,7 +224,7 @@ impl FieldForm {
                     .styles
                     .styles
                     .iter()
-                    .filter(|s| matches!(s.kind, wordcraft_doc::StyleKind::Paragraph | wordcraft_doc::StyleKind::Character) && !s.hidden)
+                    .filter(|s| matches!(s.kind, wordcraft_doc::StyleKind::Paragraph | wordcraft_doc::StyleKind::Character) && !s.is_hidden())
                     .map(|s| s.name.clone())
                     .collect();
                 v.sort_by_key(|n| n.to_lowercase());

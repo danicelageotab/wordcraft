@@ -1947,6 +1947,9 @@ fn assert_all_revision_refs_valid(doc: &Document, label: &str) -> usize {
             walk_char(doc, label, &format!("styles[{}].chr_change.old", st.id), &ch.old, &mut count);
         }
         if let Some(tbl) = &st.table {
+            if let Some(r) = &tbl.row {
+                walk_row_props(doc, label, &format!("styles[{}].table.row", st.id), r, &mut count);
+            }
             for (k, c) in [
                 ("header_chr", &tbl.header_chr),
                 ("band_chr", &tbl.band_chr),
@@ -1959,6 +1962,9 @@ fn assert_all_revision_refs_valid(doc: &Document, label: &str) -> usize {
             }
             for (rk, pf) in &tbl.regions {
                 walk_char(doc, label, &format!("styles[{}].table.regions[{rk:?}].chr", st.id), &pf.chr, &mut count);
+                if let Some(r) = &pf.row {
+                    walk_row_props(doc, label, &format!("styles[{}].table.regions[{rk:?}].row", st.id), r, &mut count);
+                }
             }
         }
     }

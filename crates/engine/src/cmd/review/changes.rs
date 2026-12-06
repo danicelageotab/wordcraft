@@ -793,11 +793,17 @@ fn collect_styles(styles: &wordcraft_doc::styles::StyleSheet, f: &mut impl FnMut
             collect_char(&ch.old, f);
         }
         if let Some(tbl) = &st.table {
+            if let Some(r) = &tbl.row {
+                collect_row_props(r, f);
+            }
             for c in [&tbl.header_chr, &tbl.band_chr, &tbl.first_col_chr, &tbl.total_chr, &tbl.last_col_chr, &tbl.col_band_chr] {
                 collect_char(c, f);
             }
             for pf in tbl.regions.values() {
                 collect_char(&pf.chr, f);
+                if let Some(r) = &pf.row {
+                    collect_row_props(r, f);
+                }
             }
         }
     }
@@ -829,6 +835,9 @@ fn remap_styles(styles: &mut std::sync::Arc<wordcraft_doc::styles::StyleSheet>, 
             remap_char(old, remap);
         }
         if let Some(tbl) = &mut st.table {
+            if let Some(r) = &mut tbl.row {
+                remap_row_props(r, remap);
+            }
             for c in
                 [&mut tbl.header_chr, &mut tbl.band_chr, &mut tbl.first_col_chr, &mut tbl.total_chr, &mut tbl.last_col_chr, &mut tbl.col_band_chr]
             {
@@ -836,6 +845,9 @@ fn remap_styles(styles: &mut std::sync::Arc<wordcraft_doc::styles::StyleSheet>, 
             }
             for pf in tbl.regions.values_mut() {
                 remap_char(&mut pf.chr, remap);
+                if let Some(r) = &mut pf.row {
+                    remap_row_props(r, remap);
+                }
             }
         }
     }

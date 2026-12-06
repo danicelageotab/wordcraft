@@ -722,6 +722,14 @@ fn every_table_style_part_round_trips() {
             }),
             align: aligns.get(i % 3).copied(),
             v_align: valigns.get(i % 3).copied(),
+            row: Some(wordcraft_doc::props::RowProps {
+                cant_split: i % 2 == 0,
+                cant_split_off: i % 2 == 1,
+                header: part == TablePart::FirstRow,
+                header_off: part == TablePart::LastRow,
+                align: aligns.get(i % 3).copied(),
+                ..Default::default()
+            }),
         };
         st.set_table_part(part, f);
     }

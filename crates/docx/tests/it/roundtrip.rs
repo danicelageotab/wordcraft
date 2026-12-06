@@ -659,6 +659,37 @@ fn table_style_formatting_round_trips() {
     assert_eq!(got.table.as_ref(), Some(&parts));
 }
 
+#[test]
+fn style_visibility_flags_and_table_indent_round_trip() {
+    use wordcraft_doc::styles::TableStyleParts;
+    let mut d = doc_with(vec![Paragraph::with_text("x", CharProps::default())]);
+    Arc::make_mut(&mut d.styles).upsert(Style {
+        id: "PermHidden".into(),
+        name: "Perm Hidden".into(),
+        kind: StyleKind::Paragraph,
+        quick: true,
+        hidden: false,
+        unhide_when_used: true,
+        permanently_hidden: true,
+        ..Default::default()
+    });
+    Arc::make_mut(&mut d.styles).upsert(Style {
+        id: "IndentedTable".into(),
+        name: "Indented Table".into(),
+        kind: StyleKind::Table,
+        based_on: Some("TableGrid".into()),
+        table: Some(TableStyleParts { indent: Some(18.0), ..Default::default() }),
+        ..Default::default()
+    });
+    let r = rt(&d);
+    let perm = r.styles.get("PermHidden").unwrap();
+    assert!(!perm.hidden && perm.permanently_hidden && perm.unhide_when_used);
+    assert!(perm.is_hidden());
+    assert!(!r.styles.gallery().iter().any(|s| s.id == "PermHidden"));
+    let tbl = r.styles.table_style("IndentedTable").unwrap();
+    assert_eq!(tbl.parts.indent, Some(18.0));
+}
+
 /// #714: every table style part (ECMA-376 §17.7.6 `w:tblStylePr` types) keeps its run
 /// formatting, cell shading, cell borders and horizontal and vertical alignment through a save.
 #[test]

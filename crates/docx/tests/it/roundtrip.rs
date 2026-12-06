@@ -76,6 +76,8 @@ fn every_char_prop_round_trips() {
     let all = CharProps {
         style: Some("Strong".into()),
         font: Some("Georgia".into()),
+        font_ascii_theme: Some(wordcraft_doc::props::ThemeFont::MajorHAnsi),
+        font_hansi_theme: Some(wordcraft_doc::props::ThemeFont::MajorAscii),
         // The symbol's own font: the run is written as `w:sym` characters (#2036).
         sym_font: Some("Wingdings".into()),
         size: Some(10.5),
@@ -86,6 +88,7 @@ fn every_char_prop_round_trips() {
         strike: Some(true),
         double_strike: Some(false),
         color: Some(TextColor::Rgb(Rgb(0xAA, 0x10, 0x20))),
+        color_theme: None,
         highlight: Some(Highlight::Turquoise),
         shading: Some(Rgb(0xEE, 0xEE, 0x00)),
         border: Some(Border { style: BorderStyle::Double, width: 1.5, color: Some(Rgb(0xC0, 0, 0)), space: 2.0 }),
@@ -133,6 +136,7 @@ fn every_char_prop_round_trips() {
         font_cs: Some("B Nazanin".into()),
         font_ea: Some("宋体".into()),
         font_ea_theme: Some(wordcraft_doc::props::ThemeFont::MinorEastAsia),
+        font_cs_theme: Some(wordcraft_doc::props::ThemeFont::MinorBidi),
         size_cs: Some(13.0),
         bold_cs: Some(false),
         italic_cs: Some(true),
@@ -146,13 +150,17 @@ fn every_char_prop_round_trips() {
             vert_compress: Some(true),
         }),
         link: None,
+        link_tooltip: None,
+        link_history: None,
+        toc_hyperlink_style: None,
         ins: None,
         del: None,
         fmt_change: None,
     };
     let auto =
         CharProps { color: Some(TextColor::Auto), highlight: Some(Highlight::None), vert_align: Some(VertAlign::Subscript), ..Default::default() };
-    let d = doc_with(vec![para_runs(&[("plain ", CharProps::default()), ("everything", all.clone()), (" auto", auto.clone())])]);
+    let mut d = doc_with(vec![para_runs(&[("plain ", CharProps::default()), ("everything", all.clone()), (" auto", auto.clone())])]);
+    d.settings.major_font = "Georgia".into();
     let r = rt(&d);
     let p = paras(&r)[0];
     assert_eq!(p.text, "plain everything auto");

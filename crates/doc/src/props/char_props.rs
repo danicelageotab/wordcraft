@@ -1,4 +1,6 @@
-use super::color::{Rgb, TextColor};
+use std::sync::Arc;
+
+use super::color::{Rgb, TextColor, ThemeColorRef};
 use super::para_props::Border;
 use super::{Deserialize, Serialize};
 
@@ -235,6 +237,11 @@ pub struct CharProps {
     pub style: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub font: Option<String>,
+    /// The theme font slots `font` came from (`w:rFonts/@w:asciiTheme`, `@w:hAnsiTheme`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub font_ascii_theme: Option<ThemeFont>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub font_hansi_theme: Option<ThemeFont>,
     /// The symbol's own font (OOXML `w:sym/@w:font`, ECMA-376 §17.3.3.30), set on a symbol
     /// character from a `w:sym` or Insert › Symbol: it is shown in this font whatever `font` is,
     /// so changing the text's font keeps the symbol. `None` = the run's font.
@@ -257,6 +264,9 @@ pub struct CharProps {
     pub double_strike: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub color: Option<TextColor>,
+    /// Theme colour metadata (`w:themeColor`, `w:themeTint`, `w:themeShade`) for `color`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color_theme: Option<ThemeColorRef>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub highlight: Option<Highlight>,
     /// Character shading (background fill).
@@ -333,6 +343,9 @@ pub struct CharProps {
     /// `majorEastAsia`…), taking precedence over `font_ea` when set.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub font_ea_theme: Option<ThemeFont>,
+    /// The theme font slot of the complex-script font (`w:rFonts/@w:cstheme`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub font_cs_theme: Option<ThemeFont>,
     /// Complex-script size, points (`w:szCs`). `None` leaves the inherited value unchanged.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub size_cs: Option<f32>,
@@ -354,6 +367,15 @@ pub struct CharProps {
     /// Hyperlink target: a URL, or `#bookmark` for an internal link.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub link: Option<String>,
+    /// Optional ScreenTip for the hyperlink.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub link_tooltip: Option<Arc<str>>,
+    /// The hyperlink's `w:history` when a .docx file had it off or left it out.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub link_history: Option<LinkHistory>,
+    /// The Hyperlink character style id stripped from a TOC entry link on import (`unstyle_toc_links`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub toc_hyperlink_style: Option<String>,
     /// Tracked insertion: index into `Document::revisions`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ins: Option<u32>,
@@ -510,6 +532,16 @@ impl ThemeFont {
     }
 }
 
+/// A hyperlink's `w:history` when a .docx file didn't have it on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LinkHistory {
+    /// `w:history` was off.
+    Off,
+    /// The hyperlink had no `w:history`, so none is written back.
+    Omitted,
+}
+
 /// A tracked formatting change (ECMA-376 §17.13.5: `w:rPrChange`, `w:pPrChange`,
 /// `w:tblPrChange`, `w:trPrChange`, `w:tcPrChange`, `w:sectPrChange`): the properties as they
 /// were before the change, and the revision (author, date) that made it.
@@ -546,17 +578,46 @@ impl CharProps {
         if c.link.take().is_some() && c.style.as_deref() == Some("Hyperlink") {
             c.style = None;
         }
+        c.link_tooltip = None;
+        c.link_history = None;
+        c.toc_hyperlink_style = None;
         c
     }
 
     /// The fields of `self` that differ from `base` (equal ones unset): what `self` adds when
     /// overlaid on `base`.
     pub fn minus(mut self, base: &CharProps) -> CharProps {
+        let font = self.font.clone();
+        let color = self.color;
         self.minus_text_style(base);
+        self.minus_latin_theme(base, font);
+        self.minus_color_theme(base, color);
         self.minus_run_visibility(base);
         self.minus_script_style(base);
         self.minus_document_marks(base);
         self
+    }
+
+    fn minus_latin_theme(&mut self, base: &CharProps, font: Option<String>) {
+        let keep = (self.font_ascii_theme, self.font_hansi_theme);
+        drop_same_fields!(self, base; font_ascii_theme, font_hansi_theme);
+        if self.font.is_none() && font.is_some() && keep != (base.font_ascii_theme, base.font_hansi_theme) {
+            self.font = font;
+        }
+        if self.font.is_some() {
+            (self.font_ascii_theme, self.font_hansi_theme) = keep;
+        }
+    }
+
+    fn minus_color_theme(&mut self, base: &CharProps, color: Option<TextColor>) {
+        let keep = self.color_theme;
+        drop_same_fields!(self, base; color_theme);
+        if self.color.is_none() && color.is_some() && keep != base.color_theme {
+            self.color = color;
+        }
+        if self.color.is_some() {
+            self.color_theme = keep;
+        }
     }
 
     fn minus_text_style(&mut self, base: &CharProps) {
@@ -570,19 +631,35 @@ impl CharProps {
 
     fn minus_script_style(&mut self, base: &CharProps) {
         // A theme slot stays while its named font does; a same font stays when its slot differs.
-        let keep = self.font_ea_theme;
-        let ea = self.font_ea.clone();
-        drop_same_fields!(self, base; cs, font_cs, font_ea, font_ea_theme, size_cs, bold_cs, italic_cs, lang_bidi, lang_ea, east_asian_layout);
-        if self.font_ea.is_none() && keep != base.font_ea_theme {
+        let keep = (self.font_ea_theme, self.font_cs_theme);
+        let (ea, cs) = (self.font_ea.clone(), self.font_cs.clone());
+        drop_same_fields!(self, base; cs, font_cs, font_ea, font_ea_theme, font_cs_theme, size_cs, bold_cs, italic_cs, lang_bidi, lang_ea, east_asian_layout);
+        if self.font_ea.is_none() && keep.0 != base.font_ea_theme {
             self.font_ea = ea;
         }
+        if self.font_cs.is_none() && keep.1 != base.font_cs_theme {
+            self.font_cs = cs;
+        }
         if self.font_ea.is_some() {
-            self.font_ea_theme = keep;
+            self.font_ea_theme = keep.0;
+        }
+        if self.font_cs.is_some() {
+            self.font_cs_theme = keep.1;
         }
     }
 
     fn minus_document_marks(&mut self, base: &CharProps) {
-        drop_same_fields!(self, base; link, ins, del, ligatures);
+        if self.link == base.link
+            && self.link_tooltip == base.link_tooltip
+            && self.link_history == base.link_history
+            && self.toc_hyperlink_style == base.toc_hyperlink_style
+        {
+            self.link = None;
+            self.link_tooltip = None;
+            self.link_history = None;
+            self.toc_hyperlink_style = None;
+        }
+        drop_same_fields!(self, base; ins, del, ligatures);
     }
 
     /// Apply every `Some` field of `patch` on top of `self`.
@@ -591,11 +668,29 @@ impl CharProps {
     /// format both scripts must set both values explicitly.
     pub fn overlay(&mut self, patch: &CharProps) {
         self.overlay_text_style(patch);
+        self.overlay_latin_theme(patch);
+        self.overlay_color_theme(patch);
         self.overlay_run_visibility(patch);
         self.overlay_script_style(patch);
         self.overlay_document_marks(patch);
         if let Some(p) = &patch.text_effects {
             self.text_effects.get_or_insert_with(Default::default).overlay(p);
+        }
+    }
+
+    fn overlay_latin_theme(&mut self, patch: &CharProps) {
+        if patch.font.is_some() {
+            (self.font_ascii_theme, self.font_hansi_theme) = (patch.font_ascii_theme, patch.font_hansi_theme);
+        } else {
+            overlay_fields!(self, patch; font_ascii_theme, font_hansi_theme);
+        }
+    }
+
+    fn overlay_color_theme(&mut self, patch: &CharProps) {
+        if patch.color.is_some() {
+            self.color_theme = patch.color_theme;
+        } else {
+            overlay_fields!(self, patch; color_theme);
         }
     }
 
@@ -609,16 +704,30 @@ impl CharProps {
     }
 
     fn overlay_script_style(&mut self, patch: &CharProps) {
-        // A named East Asian font without a theme slot replaces the slot too: Word gives the slot
+        // A named font without a theme slot replaces the slot too: Word gives the slot
         // precedence over the named font, so keeping it would hide the font just chosen.
         if patch.font_ea.is_some() && patch.font_ea_theme.is_none() {
             self.font_ea_theme = None;
         }
-        overlay_fields!(self, patch; cs, font_cs, font_ea, font_ea_theme, size_cs, bold_cs, italic_cs, lang_bidi, lang_ea, east_asian_layout);
+        if patch.font_cs.is_some() && patch.font_cs_theme.is_none() {
+            self.font_cs_theme = None;
+        }
+        overlay_fields!(self, patch; cs, font_cs, font_ea, font_ea_theme, font_cs_theme, size_cs, bold_cs, italic_cs, lang_bidi, lang_ea, east_asian_layout);
     }
 
     fn overlay_document_marks(&mut self, patch: &CharProps) {
-        overlay_fields!(self, patch; link, ins, del, fmt_change, ligatures);
+        if patch.style.is_some() {
+            self.toc_hyperlink_style = None;
+        }
+        if let Some(link) = &patch.link {
+            self.link = Some(link.clone());
+            self.link_tooltip = patch.link_tooltip.clone();
+            self.link_history = patch.link_history;
+            self.toc_hyperlink_style = patch.toc_hyperlink_style.clone();
+        } else if patch.toc_hyperlink_style.is_some() {
+            self.toc_hyperlink_style = patch.toc_hyperlink_style.clone();
+        }
+        overlay_fields!(self, patch; ins, del, fmt_change, ligatures);
     }
     pub fn overlaid(mut self, patch: &CharProps) -> CharProps {
         self.overlay(patch);
@@ -643,6 +752,8 @@ impl CharProps {
     pub fn cleared(&self) -> CharProps {
         CharProps {
             link: self.link.clone(),
+            link_tooltip: self.link_tooltip.clone(),
+            link_history: self.link_history,
             ins: self.ins,
             del: self.del,
             fmt_change: self.fmt_change.clone(),
@@ -653,6 +764,15 @@ impl CharProps {
     }
     /// Just the formatting: without the link, revision marks and tracked formatting change.
     pub fn formatting(&self) -> CharProps {
-        CharProps { link: None, ins: None, del: None, fmt_change: None, ..self.clone() }
+        CharProps {
+            link: None,
+            link_tooltip: None,
+            link_history: None,
+            toc_hyperlink_style: None,
+            ins: None,
+            del: None,
+            fmt_change: None,
+            ..self.clone()
+        }
     }
 }

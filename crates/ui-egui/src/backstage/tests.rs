@@ -668,6 +668,31 @@ fn backstage_save_browse_native_dialog_lands_on_the_document() {
     assert!(h.state().has_document(), "the document stays open after Save");
 }
 
+/// GEOAPP-1793: clicking File > Save As > Browse… in browser/hosted mode hands the document to
+/// `Files::save` with `save_as: true` and closes Backstage instead of failing silently with
+/// `Picked::Unavailable` from `Files::pick`.
+#[test]
+fn backstage_save_as_browse_in_browser_saves_with_save_as_flag() {
+    let files = Arc::new(ScriptedFiles::new().in_browser().saving_suggested());
+    let mut a = app_with_files(&files);
+    a.session = wordcraft_engine::Session::new(wordcraft_doc::Document::from_text("Browser Save As copy"));
+    a.session.path = Some(std::path::PathBuf::from("original.docx"));
+    let mut h = file_page(a, "home");
+    h.get_by_label("Save As").click();
+    h.run_steps(4);
+    assert_eq!(h.state().ui.backstage_page, "saveAs");
+    h.get_by_label("Browse…").click();
+    h.run_steps(4);
+    assert!(!h.state().ui.backstage, "backstage closes after browser Save As");
+    assert!(h.state().has_document(), "the document stays open");
+    let req = files.requests().pop().expect("Browse… should invoke Files::save");
+    assert!(req.save_as, "Browse… must send save_as: true");
+    assert_eq!(req.file_name.as_deref(), Some("original.docx"));
+    let bytes = files.file(std::path::Path::new("original.docx")).expect("serialized .docx bytes");
+    let back = wordcraft_engine::io::open_bytes("original.docx", &bytes).unwrap();
+    assert_eq!(back.plain_text(wordcraft_doc::StoryRef::Body), "Browser Save As copy");
+}
+
 /// The Save As page's own render loop skips the status bar while Backstage is open, so a
 /// write failure (no permission, disk full, a bad path) needs its own place to say why, or
 /// the page just sits there with a Browse… button and no clue.

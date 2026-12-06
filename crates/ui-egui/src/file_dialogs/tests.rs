@@ -1081,3 +1081,40 @@ fn web_export_downloads_a_copy_and_keeps_unsaved_changes() {
         assert_eq!(a.session.doc.core.revision, revision, "{ext}: the document's save stamps are untouched");
     }
 }
+
+/// GEOAPP-1793: in browser mode (`browser_saves()`), `save_as` and `save_as_template_dialog`
+/// route through `Files::save` with `save_as: true` instead of `Files::pick` (which browsers
+/// answer `Unavailable`), so the browser picker or host page can save under a new file name.
+#[test]
+fn web_save_as_and_template_dialogs_route_through_browser_save() {
+    let files = Arc::new(ScriptedFiles::new().in_browser().saving_suggested());
+    let mut a = app_over(&files, wordcraft_doc::Document::from_text("Draft copy"));
+    a.session.path = Some(PathBuf::from("DRAFT - Template.docx"));
+    a.ui.backstage = true;
+    a.ui.backstage_page = "saveAs".into();
+
+    a.save_as_dialog();
+    assert!(!a.file_dialog_open(), "browser save_as does not leave a pick dialog open");
+    assert!(!a.ui.backstage, "browser save_as closes Backstage once handed to Files::save");
+    let req = files.requests().pop().expect("save_as should issue a Files::save request");
+    assert!(req.save_as, "save_as must mark the request save_as: true so the host prompts for a new name");
+    assert_eq!(req.file_name.as_deref(), Some("DRAFT - Template.docx"));
+    let bytes = files.file(std::path::Path::new("DRAFT - Template.docx")).expect("serialized .docx bytes");
+    let back = wordcraft_engine::io::open_bytes("DRAFT - Template.docx", &bytes).unwrap();
+    assert_eq!(back.plain_text(wordcraft_doc::StoryRef::Body), "Draft copy");
+
+    // Save as Word Template… routes through Files::save as a .dotx with save_as: true.
+    a.ui.backstage = true;
+    a.ui.backstage_page = "saveAs".into();
+    assert_eq!(a.save_as_template_dialog(), None);
+    assert!(!a.ui.backstage, "browser save_as_template_dialog closes Backstage once handed to Files::save");
+    let req = files.requests().pop().expect("save_as_template_dialog should issue a Files::save request");
+    assert!(req.save_as, "template Save As must mark save_as: true");
+    assert_eq!(req.file_name.as_deref(), Some("DRAFT - Template.dotx"));
+    let bytes = files.file(std::path::Path::new("DRAFT - Template.dotx")).expect("serialized .dotx bytes");
+    assert!(bytes.starts_with(b"PK"), "template bytes should be a valid .dotx zip");
+
+    // Even if invoked with AfterSave::AutoSave in browser mode, AutoSave stays off.
+    let _ = a.save_as(AfterSave::AutoSave);
+    assert!(!a.autosaves(), "browser Save As must not enable native AutoSave");
+}

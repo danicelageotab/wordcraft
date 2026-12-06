@@ -41,7 +41,7 @@ pub(super) fn comments(app: &mut WordApp, ui: &mut Ui) {
     // Comment ids are the document's own; another window's document has the same ones.
     let document = app.session.document_id();
     Stack::new().fill_width().show(ui, |ui, _| {
-        for c in roots {
+        for &c in &roots {
             let id = c.get("id").and_then(Value::as_u64).and_then(|id| u32::try_from(id).ok()).unwrap_or(0);
             let author = c.get("author").and_then(Value::as_str).unwrap_or("").to_owned();
             let replies = thread_replies.get(&id).map(Vec::as_slice).unwrap_or(&[]);

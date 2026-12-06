@@ -279,6 +279,8 @@ fn styles_and_lists_round_trip() {
         priority: Some(5),
         quick: true,
         hidden: false,
+        unhide_when_used: false,
+        permanently_hidden: false,
         builtin: false,
         locked: true,
         default: false,

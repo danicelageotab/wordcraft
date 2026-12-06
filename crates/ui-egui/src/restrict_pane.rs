@@ -67,7 +67,7 @@ fn listed_styles(app: &WordApp) -> Vec<(String, String)> {
         .styles
         .styles
         .iter()
-        .filter(|s| matches!(s.kind, StyleKind::Paragraph | StyleKind::Character) && !s.hidden)
+        .filter(|s| matches!(s.kind, StyleKind::Paragraph | StyleKind::Character) && !s.is_hidden())
         .map(|s| (s.id.clone(), if s.name.is_empty() { s.id.clone() } else { s.name.clone() }))
         .collect();
     v.sort_by_key(|a| a.1.to_lowercase());

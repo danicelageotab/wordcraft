@@ -860,7 +860,7 @@ fn table_styles_gallery_uses_large_landscape_thumbnails() {
         .styles
         .styles
         .iter()
-        .filter(|s| s.kind == wordcraft_doc::StyleKind::Table && !s.hidden)
+        .filter(|s| s.kind == wordcraft_doc::StyleKind::Table && !s.is_hidden())
         .map(|s| (s.builtin, crate::i18n::style_name(s)))
         .collect();
     styles.sort_by_key(|(builtin, _)| *builtin);
@@ -1020,7 +1020,7 @@ fn short_galleries_sit_in_the_middle_of_the_body() {
         .styles
         .styles
         .iter()
-        .find(|s| s.kind == wordcraft_doc::StyleKind::Table && !s.hidden)
+        .find(|s| s.kind == wordcraft_doc::StyleKind::Table && !s.is_hidden())
         .map(crate::i18n::style_name)
         .expect("a table style");
     // The Borders button, not its group of the same name, which also takes the title line.

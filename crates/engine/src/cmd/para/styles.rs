@@ -365,7 +365,7 @@ pub(super) fn delete_style(s: &mut Session, v: &Value) -> CmdResult {
     Ok(json!({"deleted": gone.iter().map(|g| g.id.clone()).collect::<Vec<_>>(), "restyled": changed}))
 }
 
-/// Styles gallery and style list visibility (`w:qFormat` / `w:semiHidden`).
+/// Styles gallery and style list visibility (`w:qFormat` / `w:semiHidden` / `w:hidden`).
 pub(super) fn set_visibility(s: &mut Session, v: &Value) -> CmdResult {
     let id = style_id(s, p::req_str(v, "style")?)?;
     let (gallery, hidden) = (p::bool(v, "gallery"), p::bool(v, "hidden"));
@@ -375,15 +375,19 @@ pub(super) fn set_visibility(s: &mut Session, v: &Value) -> CmdResult {
     let st = Arc::make_mut(&mut s.doc.styles).get_mut(&id).ok_or_else(|| CmdError::Params(format!("no style `{id}`")))?;
     if let Some(h) = hidden {
         st.hidden = h;
+        if !h {
+            st.permanently_hidden = false;
+        }
     }
     if let Some(g) = gallery {
         st.quick = g;
         // Showing a style in the gallery unhides it.
         if g {
             st.hidden = false;
+            st.permanently_hidden = false;
         }
     }
-    let out = json!({"style": st.id, "inGallery": st.quick && !st.hidden && st.kind != StyleKind::Table, "hidden": st.hidden});
+    let out = json!({"style": st.id, "inGallery": st.quick && !st.is_hidden() && st.kind != StyleKind::Table, "hidden": st.is_hidden()});
     touch_all(s);
     Ok(out)
 }

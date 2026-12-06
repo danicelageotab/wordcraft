@@ -61,7 +61,7 @@ impl TocForm {
             .styles
             .styles
             .iter()
-            .filter(|s| s.kind == StyleKind::Paragraph && !s.hidden && !s.id.starts_with("Heading") && !s.id.starts_with("TOC"))
+            .filter(|s| s.kind == StyleKind::Paragraph && !s.is_hidden() && !s.id.starts_with("Heading") && !s.id.starts_with("TOC"))
             .map(|s| (s.name.clone(), listed.iter().find(|(n, _)| n.eq_ignore_ascii_case(&s.name)).map_or(0, |(_, l)| *l)))
             .collect();
         // Right-aligned page numbers: no `\p` separator, or a tab one.

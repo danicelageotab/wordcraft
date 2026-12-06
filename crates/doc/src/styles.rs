@@ -40,6 +40,12 @@ pub struct Style {
     /// Shown in the Styles gallery on the Home tab.
     pub quick: bool,
     pub hidden: bool,
+    /// Unhide the style in Word's gallery once used (`w:unhideWhenUsed`).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub unhide_when_used: bool,
+    /// Permanently hidden from the UI (`w:hidden`, distinct from `w:semiHidden`).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub permanently_hidden: bool,
     /// Built in (cannot be deleted).
     pub builtin: bool,
     /// Can't be applied while Restrict Editing limits formatting to a selection of styles
@@ -70,6 +76,9 @@ pub struct TableStyleParts {
     pub fill: Option<Rgb>,
     /// Cell margins, points: [top, left, bottom, right] (`w:tblCellMar`).
     pub cell_margins: Option<[f32; 4]>,
+    /// Indent of the table from the leading margin, points (`w:tblInd`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub indent: Option<f32>,
     pub header_fill: Option<Rgb>,
     pub header_chr: CharProps,
     /// Cell borders of the header row (`firstRow` region's `w:tcBorders`): `between` is the
@@ -798,7 +807,7 @@ impl StyleSheet {
     }
     /// The Quick Styles gallery, in priority order.
     pub fn gallery(&self) -> Vec<&Style> {
-        let mut v: Vec<&Style> = self.styles.iter().filter(|s| s.quick && !s.hidden && s.kind != StyleKind::Table).collect();
+        let mut v: Vec<&Style> = self.styles.iter().filter(|s| s.quick && !s.hidden && !s.permanently_hidden && s.kind != StyleKind::Table).collect();
         v.sort_by_key(|s| (s.priority.unwrap_or(99), s.name.clone()));
         v
     }

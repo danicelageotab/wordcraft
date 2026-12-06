@@ -178,9 +178,15 @@ pub(super) fn properties(s: &mut Session, v: &Value) -> CmdResult {
             }
             if let Some(b) = allow_break {
                 row.props.cant_split = !b;
+                if !b {
+                    row.props.cant_split_off = false;
+                }
             }
             if let Some(h) = header {
                 row.props.header = h;
+                if h {
+                    row.props.header_off = false;
+                }
             }
         }
         for &(r, c) in &cells {

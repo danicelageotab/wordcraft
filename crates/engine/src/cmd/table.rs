@@ -173,7 +173,11 @@ pub fn specs() -> Vec<CommandSpec> {
             let on = p::bool(v, "value");
             with_table(s, |t| {
                 if let Some(row) = t.rows.get_mut(r) {
-                    row.props.header = on.unwrap_or(!row.props.header);
+                    let next = on.unwrap_or(!row.props.header);
+                    row.props.header = next;
+                    if next {
+                        row.props.header_off = false;
+                    }
                 }
             })
         })),

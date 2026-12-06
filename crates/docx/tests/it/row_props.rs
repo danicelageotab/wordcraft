@@ -69,3 +69,59 @@ fn a_table_styles_row_properties_survive_a_save() {
     let style = xml.split(r#"w:styleId="Contract""#).nth(1).and_then(|s| s.split("</w:style>").next()).expect("the style is saved");
     assert_eq!(row_props(style), [style_tr], "the style's w:trPr is saved as read: {style}");
 }
+
+#[test]
+fn explicit_row_off_markers_round_trip_on_rows_and_styles() {
+    let trpr = r#"<w:cantSplit w:val="0"/><w:tblHeader w:val="0"/>"#;
+    let styles = format!(r#"<w:style w:type="table" w:styleId="Contract"><w:name w:val="Contract"/><w:trPr>{trpr}</w:trPr></w:style>"#);
+    let rows = format!("{}{}", row(trpr, "A"), row(trpr, "B"));
+    let body =
+        format!(r#"<w:tbl><w:tblPr><w:tblStyle w:val="Contract"/></w:tblPr><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid>{rows}</w:tbl><w:p/>"#);
+    let first = wordcraft_docx::read(&docx(&body, &styles)).unwrap();
+    let out = wordcraft_docx::write(&first).unwrap();
+    let doc_xml = part(&out, "word/document.xml");
+    assert_eq!(doc_xml.matches(r#"<w:cantSplit w:val="0"/>"#).count(), 2, "{doc_xml}");
+    assert_eq!(doc_xml.matches(r#"<w:tblHeader w:val="0"/>"#).count(), 2, "{doc_xml}");
+    let styles_xml = part(&out, "word/styles.xml");
+    let st = styles_xml.split(r#"w:styleId="Contract""#).nth(1).and_then(|s| s.split("</w:style>").next()).unwrap();
+    assert!(st.contains(r#"<w:trPr><w:cantSplit w:val="0"/><w:tblHeader w:val="0"/></w:trPr>"#), "{st}");
+    let back = wordcraft_docx::read(&out).unwrap();
+    let tbl = back.body.iter().find_map(|b| b.as_table()).unwrap();
+    for r in &tbl.rows {
+        assert!(!r.props.cant_split && r.props.cant_split_off);
+        assert!(!r.props.header && r.props.header_off);
+    }
+    let srow = back.styles.get("Contract").and_then(|s| s.table.as_ref()).and_then(|t| t.row.as_ref()).unwrap();
+    assert!(!srow.cant_split && srow.cant_split_off);
+    assert!(!srow.header && srow.header_off);
+}
+
+#[test]
+fn unnamed_table_style_omits_w_name_on_round_trip() {
+    let styles = concat!(
+        r#"<w:style w:type="table" w:styleId="Table1"><w:tblPr><w:tblCellMar><w:top w:w="0" w:type="dxa"/></w:tblCellMar></w:tblPr></w:style>"#,
+        r#"<w:style w:type="table" w:styleId="NamedTable"><w:name w:val="Named Table"/><w:tblPr><w:tblInd w:w="0" w:type="dxa"/></w:tblPr></w:style>"#,
+    );
+    let body = format!(
+        r#"<w:tbl><w:tblPr><w:tblStyle w:val="Table1"/></w:tblPr><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid>{}</w:tbl><w:p/>"#,
+        row("", "A")
+    );
+    let first = wordcraft_docx::read(&docx(&body, styles)).unwrap();
+    let unnamed = first.styles.get("Table1").unwrap();
+    assert_eq!(unnamed.name, "Table1");
+    assert!(unnamed.omit_name);
+    let named = first.styles.get("NamedTable").unwrap();
+    assert_eq!(named.name, "Named Table");
+    assert!(!named.omit_name);
+
+    let out = wordcraft_docx::write(&first).unwrap();
+    let styles_xml = part(&out, "word/styles.xml");
+    let t1 = styles_xml.split(r#"w:styleId="Table1""#).nth(1).and_then(|s| s.split("</w:style>").next()).unwrap();
+    assert!(!t1.contains("<w:name"), "unnamed style must not gain <w:name>: {t1}");
+    let nt = styles_xml.split(r#"w:styleId="NamedTable""#).nth(1).and_then(|s| s.split("</w:style>").next()).unwrap();
+    assert!(nt.contains(r#"<w:name w:val="Named Table"/>"#), "named style keeps <w:name>: {nt}");
+
+    let back = wordcraft_docx::read(&out).unwrap();
+    assert!(back.styles.get("Table1").unwrap().omit_name);
+    assert!(!back.styles.get("NamedTable").unwrap().omit_name);
+}

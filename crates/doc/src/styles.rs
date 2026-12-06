@@ -27,6 +27,10 @@ pub struct Style {
     pub id: String,
     /// Display name (`Heading 1`).
     pub name: String,
+    /// Source DOCX style omitted `<w:name>` (optional per ECMA-376 §17.7.4.9). Keep it omitted on
+    /// save unless renamed so consumers such as LibreOffice do not reinterpret an unnamed style.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub omit_name: bool,
     pub kind: StyleKind,
     pub based_on: Option<String>,
     /// Style for the paragraph after this one (Enter at the end).
@@ -1187,6 +1191,29 @@ mod tests {
         assert!(s.get("Perm").unwrap().is_hidden());
         let ids: Vec<&str> = s.gallery().iter().map(|st| st.id.as_str()).collect();
         assert_eq!(ids, vec!["Visible"]);
+    }
+
+    /// `Style::omit_name` and `RowProps::{header_off, cant_split_off}` round-trip through JSON
+    /// (used by `model_bridge`) and stay omitted when false.
+    #[test]
+    fn omit_name_and_row_off_flags_serde_round_trip() {
+        let st = Style { id: "Table1".into(), name: "Table1".into(), omit_name: true, kind: StyleKind::Table, ..Default::default() };
+        let json = serde_json::to_string(&st).unwrap();
+        assert!(json.contains("\"omitName\":true"), "{json}");
+        let back: Style = serde_json::from_str(&json).unwrap();
+        assert!(back.omit_name);
+
+        let def = serde_json::to_string(&Style::default()).unwrap();
+        assert!(!def.contains("omitName"), "{def}");
+
+        let rp = RowProps { header_off: true, cant_split_off: true, ..Default::default() };
+        let rjson = serde_json::to_string(&rp).unwrap();
+        assert!(rjson.contains("\"headerOff\":true") && rjson.contains("\"cantSplitOff\":true"), "{rjson}");
+        let rback: RowProps = serde_json::from_str(&rjson).unwrap();
+        assert!(rback.header_off && rback.cant_split_off && !rback.header && !rback.cant_split);
+
+        let rdef = serde_json::to_string(&RowProps::default()).unwrap();
+        assert!(!rdef.contains("headerOff") && !rdef.contains("cantSplitOff"), "{rdef}");
     }
 
     /// Derived style ids strip non-alphanumeric characters and append a counter when taken.

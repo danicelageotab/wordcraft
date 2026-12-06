@@ -270,6 +270,7 @@ fn styles_and_lists_round_trip() {
     Arc::make_mut(&mut d.styles).upsert(Style {
         id: "MyStyle".into(),
         name: "My Style".into(),
+        omit_name: false,
         kind: StyleKind::Paragraph,
         based_on: Some("Normal".into()),
         next: Some("Normal".into()),

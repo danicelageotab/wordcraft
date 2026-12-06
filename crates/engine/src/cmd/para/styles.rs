@@ -216,7 +216,9 @@ pub(super) fn modify_style(s: &mut Session, v: &Value) -> CmdResult {
     if let Some(n) = next {
         st.next = Some(n);
     }
-    if let Some(n) = name.filter(|n| !n.trim().is_empty()) {
+    if let Some(n) = name.filter(|n| !n.trim().is_empty())
+        && n != st.name
+    {
         st.name = n;
         st.omit_name = false;
     }

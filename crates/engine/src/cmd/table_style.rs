@@ -160,7 +160,9 @@ fn build_modified(s: &Session, v: &Value) -> Result<Style, CmdError> {
         None => None,
     };
     let mut st = s.doc.styles.get(&id).cloned().ok_or_else(|| CmdError::Params("no such style".into()))?;
-    if let Some(n) = rename {
+    if let Some(n) = rename
+        && n != st.name
+    {
         st.name = n;
         st.omit_name = false;
     }

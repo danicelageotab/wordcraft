@@ -218,6 +218,7 @@ pub(super) fn modify_style(s: &mut Session, v: &Value) -> CmdResult {
     }
     if let Some(n) = name.filter(|n| !n.trim().is_empty()) {
         st.name = n;
+        st.omit_name = false;
     }
     // Every paragraph's layout depends on styles: bump all revisions.
     touch_all(s);

@@ -1293,6 +1293,7 @@ impl Document {
             if keep_styles {
                 if let Some(new) = renamed.get(&st.id) {
                     st.name = format!("{} ({new})", st.name);
+                    st.omit_name = false;
                     st.id = new.clone();
                 }
                 restyle(&mut st.based_on);

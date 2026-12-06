@@ -229,6 +229,12 @@ pub struct RowProps {
     pub header: bool,
     /// Don't let the row break across pages.
     pub cant_split: bool,
+    /// Explicit `<w:tblHeader w:val="0"/>` override (distinguished from omitted when `header` is false).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub header_off: bool,
+    /// Explicit `<w:cantSplit w:val="0"/>` override (distinguished from omitted when `cant_split` is false).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub cant_split_off: bool,
     /// Table properties this row overrides (`w:tblPrEx`, ECMA-376 §17.4.61): width, alignment,
     /// indent, borders, shading, layout and cell margins. `Some` when the file has the element.
     #[serde(skip_serializing_if = "Option::is_none")]

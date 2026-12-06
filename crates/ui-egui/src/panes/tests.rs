@@ -473,7 +473,11 @@ mod comment_wrapping {
 
         let mut h = pane(&["Root note.".to_owned()]);
         let root_id = *h.state().session.doc.comments.keys().next().unwrap();
-        h.state_mut().run("review.reply", json!({"id": root_id, "text": "Nested reply."})).unwrap();
+        let first_reply_id =
+            h.state_mut().run("review.reply", json!({"id": root_id, "text": "First reply."})).unwrap()["id"].as_u64().unwrap() as u32;
+        h.state_mut().run("review.reply", json!({"id": root_id, "text": "Second reply."})).unwrap();
+        // Depth-2 reply targeting the first reply rather than the root directly.
+        h.state_mut().run("review.reply", json!({"id": first_reply_id, "text": "Depth-two reply."})).unwrap();
         crate::test_harness::frames(&mut h, 3);
 
         // Thread-level actions stay once on the parent card, not repeated per reply.
@@ -482,9 +486,46 @@ mod comment_wrapping {
         assert_eq!(h.query_all_by_role_and_label(Role::Button, "Go to").count(), 1);
 
         let (root_rect, _) = field_lines(&h, "Comment", "Root note.");
-        let (reply_rect, _) = field_lines(&h, "Comment", "Nested reply.");
-        assert!(reply_rect.top() > root_rect.bottom(), "reply appears below root: root={root_rect:?} reply={reply_rect:?}");
-        assert!(reply_rect.width() < root_rect.width(), "reply card is nested inside root card: root={root_rect:?} reply={reply_rect:?}");
+        let (first_rect, _) = field_lines(&h, "Comment", "First reply.");
+        let (second_rect, _) = field_lines(&h, "Comment", "Second reply.");
+        let (depth2_rect, _) = field_lines(&h, "Comment", "Depth-two reply.");
+        assert!(first_rect.top() > root_rect.bottom(), "first reply appears below root: root={root_rect:?} first={first_rect:?}");
+        assert!(second_rect.top() > first_rect.bottom(), "replies render in chronological id order: first={first_rect:?} second={second_rect:?}");
+        assert!(
+            depth2_rect.top() > second_rect.bottom(),
+            "depth-2 reply renders in chronological id order: second={second_rect:?} depth2={depth2_rect:?}"
+        );
+        for (name, rect) in [("first", first_rect), ("second", second_rect), ("depth2", depth2_rect)] {
+            assert!(rect.width() < root_rect.width(), "{name} reply card is nested inside root card: root={root_rect:?} reply={rect:?}");
+        }
+    }
+
+    #[test]
+    fn cyclic_parent_chains_still_render_every_comment() {
+        let mut h = pane(&["Cycle A.".to_owned(), "Cycle B.".to_owned(), "Lasso C.".to_owned()]);
+        let ids: Vec<u32> = h.state().session.doc.comments.keys().copied().collect();
+        assert_eq!(ids.len(), 3);
+        let [id_a, id_b, id_c] = [ids[0], ids[1], ids[2]];
+        {
+            let comments = &mut h.state_mut().session.doc.comments;
+            comments.get_mut(&id_a).unwrap().parent = Some(id_b);
+            comments.get_mut(&id_b).unwrap().parent = Some(id_a);
+            comments.get_mut(&id_c).unwrap().parent = Some(id_b);
+        }
+        crate::test_harness::frames(&mut h, 3);
+
+        // Lowest cycle id becomes the deterministic root; no comment is dropped.
+        assert_eq!(h.query_all_by_role_and_label(Role::Button, "Reply").count(), 1);
+        assert_eq!(h.query_all_by_role_and_label(Role::Button, "Resolve").count(), 1);
+        assert_eq!(h.query_all_by_role_and_label(Role::Button, "Go to").count(), 1);
+
+        let (a_rect, _) = field_lines(&h, "Comment", "Cycle A.");
+        let (b_rect, _) = field_lines(&h, "Comment", "Cycle B.");
+        let (c_rect, _) = field_lines(&h, "Comment", "Lasso C.");
+        assert!(b_rect.top() > a_rect.bottom(), "cycle member B nests under root A: a={a_rect:?} b={b_rect:?}");
+        assert!(c_rect.top() > b_rect.bottom(), "lasso member C nests in id order after B: b={b_rect:?} c={c_rect:?}");
+        assert!(b_rect.width() < a_rect.width(), "B is nested inside A: a={a_rect:?} b={b_rect:?}");
+        assert!(c_rect.width() < a_rect.width(), "C is nested inside A: a={a_rect:?} c={c_rect:?}");
     }
 }
 

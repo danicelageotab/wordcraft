@@ -26,11 +26,11 @@ pub(super) fn comments(app: &mut WordApp, ui: &mut Ui) {
     }
     let list = app.session.run("review.comments", &json!({})).unwrap_or_default();
     let items = list.as_array().cloned().unwrap_or_default();
-    let ids: HashSet<u32> = items.iter().filter_map(|c| c.get("id").and_then(Value::as_u64).and_then(|id| u32::try_from(id).ok())).collect();
+    let ids: HashSet<u32> = items.iter().filter_map(json_comment_id).collect();
     let mut roots: Vec<&Value> = Vec::new();
     let mut thread_replies: HashMap<u32, Vec<&Value>> = HashMap::new();
     for c in &items {
-        let id = c.get("id").and_then(Value::as_u64).and_then(|id| u32::try_from(id).ok()).unwrap_or(0);
+        let id = json_comment_id(c).unwrap_or(0);
         let root = thread_root(app, id);
         if root != id && ids.contains(&root) {
             thread_replies.entry(root).or_default().push(c);
@@ -38,11 +38,14 @@ pub(super) fn comments(app: &mut WordApp, ui: &mut Ui) {
             roots.push(c);
         }
     }
+    for replies in thread_replies.values_mut() {
+        replies.sort_by_key(|c| json_comment_id(c).unwrap_or(0));
+    }
     // Comment ids are the document's own; another window's document has the same ones.
     let document = app.session.document_id();
     Stack::new().fill_width().show(ui, |ui, _| {
         for &c in &roots {
-            let id = c.get("id").and_then(Value::as_u64).and_then(|id| u32::try_from(id).ok()).unwrap_or(0);
+            let id = json_comment_id(c).unwrap_or(0);
             let author = c.get("author").and_then(Value::as_str).unwrap_or("").to_owned();
             let replies = thread_replies.get(&id).map(Vec::as_slice).unwrap_or(&[]);
             GroupBox::new(author, None).show(ui, |ui, _| card(app, ui, &ctx, document, id, c, replies));
@@ -83,7 +86,7 @@ fn card(app: &mut WordApp, ui: &mut Ui, ctx: &egui::Context, document: u64, id: 
         }
     });
     for reply in replies {
-        let rid = reply.get("id").and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok()).unwrap_or(0);
+        let rid = json_comment_id(reply).unwrap_or(0);
         let r_author = reply.get("author").and_then(Value::as_str).unwrap_or("").to_owned();
         let r_when = app.session.doc.comments.get(&rid).map(crate::local_time::comment_time).unwrap_or_default();
         let r_resolved = resolved || reply.get("resolved").and_then(Value::as_bool).unwrap_or(false);
@@ -130,9 +133,9 @@ fn message_id(app: &WordApp, root: u32, index: usize) -> Option<u32> {
     }
 }
 
-/// The ids of the replies to `root`, in id order.
+/// The ids of the replies in `root`'s thread, in id order.
 fn replies(app: &WordApp, root: u32) -> Vec<u32> {
-    let mut replies: Vec<u32> = app.session.doc.comments.iter().filter(|(_, c)| c.parent == Some(root)).map(|(id, _)| *id).collect();
+    let mut replies: Vec<u32> = app.session.doc.comments.keys().copied().filter(|&id| id != root && thread_root(app, id) == root).collect();
     replies.sort_unstable();
     replies
 }
@@ -215,11 +218,32 @@ pub(crate) fn commit_comment(app: &mut WordApp, id: u32) -> Result<(), String> {
     Ok(())
 }
 
-/// The comment a reply to `id` answers: replies to a reply join its thread.
+fn json_comment_id(c: &Value) -> Option<u32> {
+    c.get("id").and_then(Value::as_u64).and_then(|id| u32::try_from(id).ok())
+}
+
+/// The root comment of `id`'s thread: walks `.parent` transitively so depth-2+ replies join the
+/// thread root, and breaks malformed parent cycles on the cycle's lowest id so every comment maps
+/// to a root that maps to itself.
 fn thread_root(app: &WordApp, id: u32) -> u32 {
-    match app.session.doc.comments.get(&id).and_then(|c| c.parent) {
-        Some(p) if app.session.doc.comments.contains_key(&p) => p,
-        _ => id,
+    let comments = &app.session.doc.comments;
+    let parent_of = |cid: u32| comments.get(&cid).and_then(|c| c.parent).filter(|p| comments.contains_key(p));
+    let Some(mut cur) = parent_of(id) else { return id };
+    if cur == id {
+        return id;
+    }
+    let Some(next) = parent_of(cur) else { return cur };
+    let mut visited = vec![id, cur];
+    let mut index = HashMap::from([(id, 0usize), (cur, 1usize)]);
+    cur = next;
+    loop {
+        if let Some(&cycle_start) = index.get(&cur) {
+            return visited.get(cycle_start..).and_then(|cycle| cycle.iter().copied().min()).unwrap_or(cur);
+        }
+        let Some(parent) = parent_of(cur) else { return cur };
+        index.insert(cur, visited.len());
+        visited.push(cur);
+        cur = parent;
     }
 }
 

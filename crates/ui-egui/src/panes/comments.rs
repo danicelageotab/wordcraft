@@ -1,3 +1,5 @@
+use std::collections::{HashMap, HashSet};
+
 use craft::behavior::{EditEvent, IconId, Selection};
 use craft::review::ThreadId;
 use craft::review::ui::CommentsPanelState;
@@ -23,19 +25,33 @@ pub(super) fn comments(app: &mut WordApp, ui: &mut Ui) {
         let _ = app.run("review.newComment", json!({"text": ""}));
     }
     let list = app.session.run("review.comments", &json!({})).unwrap_or_default();
+    let items = list.as_array().cloned().unwrap_or_default();
+    let ids: HashSet<u32> = items.iter().filter_map(|c| c.get("id").and_then(Value::as_u64).and_then(|id| u32::try_from(id).ok())).collect();
+    let mut roots: Vec<&Value> = Vec::new();
+    let mut thread_replies: HashMap<u32, Vec<&Value>> = HashMap::new();
+    for c in &items {
+        let id = c.get("id").and_then(Value::as_u64).and_then(|id| u32::try_from(id).ok()).unwrap_or(0);
+        let root = thread_root(app, id);
+        if root != id && ids.contains(&root) {
+            thread_replies.entry(root).or_default().push(c);
+        } else {
+            roots.push(c);
+        }
+    }
     // Comment ids are the document's own; another window's document has the same ones.
     let document = app.session.document_id();
     Stack::new().fill_width().show(ui, |ui, _| {
-        for c in list.as_array().cloned().unwrap_or_default() {
+        for c in roots {
             let id = c.get("id").and_then(Value::as_u64).and_then(|id| u32::try_from(id).ok()).unwrap_or(0);
             let author = c.get("author").and_then(Value::as_str).unwrap_or("").to_owned();
-            GroupBox::new(author, None).show(ui, |ui, _| card(app, ui, &ctx, document, id, &c));
+            let replies = thread_replies.get(&id).map(Vec::as_slice).unwrap_or(&[]);
+            GroupBox::new(author, None).show(ui, |ui, _| card(app, ui, &ctx, document, id, c, replies));
         }
     });
 }
 
-/// One comment's card: its time and state, its text, and its actions.
-fn card(app: &mut WordApp, ui: &mut Ui, ctx: &egui::Context, document: u64, id: u32, c: &Value) {
+/// One comment thread's card: root comment, its actions, any nested replies, and the reply box.
+fn card(app: &mut WordApp, ui: &mut Ui, ctx: &egui::Context, document: u64, id: u32, c: &Value, replies: &[&Value]) {
     let when = app.session.doc.comments.get(&id).map(crate::local_time::comment_time).unwrap_or_default();
     let resolved = c.get("resolved").and_then(Value::as_bool).unwrap_or(false);
     Row::new().wrap(true).show(ui, |ui, _| {
@@ -66,6 +82,21 @@ fn card(app: &mut WordApp, ui: &mut Ui, ctx: &egui::Context, document: u64, id: 
             let _ = app.run("review.deleteComment", json!({"id": id}));
         }
     });
+    for reply in replies {
+        let rid = reply.get("id").and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok()).unwrap_or(0);
+        let r_author = reply.get("author").and_then(Value::as_str).unwrap_or("").to_owned();
+        let r_when = app.session.doc.comments.get(&rid).map(crate::local_time::comment_time).unwrap_or_default();
+        let r_resolved = resolved || reply.get("resolved").and_then(Value::as_bool).unwrap_or(false);
+        GroupBox::new(r_author, None).show(ui, |ui, _| {
+            Text::new(r_when.clone()).show(ui);
+            comment_field(app, ui, document, rid, r_resolved);
+            Row::new().wrap(true).show(ui, |ui, _| {
+                if Button::new(tl!("Delete").to_owned()).show(ui).clicked() {
+                    let _ = app.run("review.deleteComment", json!({"id": rid}));
+                }
+            });
+        });
+    }
     if replying && reply_field(app, ui, document, id) {
         ui.data_mut(|d| d.remove::<bool>(open_key));
     }

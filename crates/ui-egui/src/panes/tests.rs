@@ -466,6 +466,26 @@ mod comment_wrapping {
         assert_eq!(read(&h, ids[0]), "First comment. Edited.");
         assert!(!crate::panes::has_comment_drafts(h.state()));
     }
+
+    #[test]
+    fn replies_render_nested_inside_their_parent_thread_card() {
+        use serde_json::json;
+
+        let mut h = pane(&["Root note.".to_owned()]);
+        let root_id = *h.state().session.doc.comments.keys().next().unwrap();
+        h.state_mut().run("review.reply", json!({"id": root_id, "text": "Nested reply."})).unwrap();
+        crate::test_harness::frames(&mut h, 3);
+
+        // Thread-level actions stay once on the parent card, not repeated per reply.
+        assert_eq!(h.query_all_by_role_and_label(Role::Button, "Reply").count(), 1);
+        assert_eq!(h.query_all_by_role_and_label(Role::Button, "Resolve").count(), 1);
+        assert_eq!(h.query_all_by_role_and_label(Role::Button, "Go to").count(), 1);
+
+        let (root_rect, _) = field_lines(&h, "Comment", "Root note.");
+        let (reply_rect, _) = field_lines(&h, "Comment", "Nested reply.");
+        assert!(reply_rect.top() > root_rect.bottom(), "reply appears below root: root={root_rect:?} reply={reply_rect:?}");
+        assert!(reply_rect.width() < root_rect.width(), "reply card is nested inside root card: root={root_rect:?} reply={reply_rect:?}");
+    }
 }
 
 /// Numbered headings are listed with the number they show, and numbered body paragraphs in

@@ -285,7 +285,11 @@ fn listen_for_paste(late: LateOffers) -> Result<(), String> {
         let plain = data.get_data("text/plain").ok().filter(|s| !s.is_empty()).or_else(|| data.get_data("text").ok().filter(|s| !s.is_empty()));
         let html = data.get_data("text/html").ok().filter(|s| !s.trim().is_empty());
         let rtf = data.get_data("text/rtf").ok().filter(|s| !s.trim().is_empty());
-        let has_text_data = plain.is_some() || html.is_some() || rtf.is_some();
+        let files = data.files();
+        let has_image_file = files
+            .as_ref()
+            .is_some_and(|files| (0..files.length().min(MAX_PASTED_PICTURES)).filter_map(|i| files.get(i)).any(|f| f.type_().starts_with("image/")));
+        let has_text_data = plain.is_some() || (!has_image_file && (html.is_some() || rtf.is_some()));
         if has_text_data {
             let mut flavors = Vec::new();
             if let Some(plain) = plain
@@ -308,7 +312,7 @@ fn listen_for_paste(late: LateOffers) -> Result<(), String> {
             }
             return;
         }
-        let Some(files) = data.files() else { return };
+        let Some(files) = files else { return };
         for i in 0..files.length().min(MAX_PASTED_PICTURES) {
             let Some(file) = files.get(i) else { continue };
             if !file.type_().starts_with("image/") {
@@ -364,6 +368,7 @@ fn read_browser_clipboard(late: LateOffers, ctx: egui::Context, messages: Rc<Ref
             let items = js_sys::Array::from(&items_val);
             if let Ok(item) = items.get(0).dyn_into::<web_sys::ClipboardItem>() {
                 let types: Vec<String> = item.types().iter().filter_map(|v| v.as_string()).collect();
+                let mut has_plain = false;
                 for (mime, flavor_mime) in [("text/plain", TEXT), ("text/html", HTML), ("text/rtf", RTF)] {
                     if !types.iter().any(|t| t == mime) {
                         continue;
@@ -377,10 +382,13 @@ fn read_browser_clipboard(late: LateOffers, ctx: egui::Context, messages: Rc<Ref
                     let Some(text) = text_val.as_string() else { continue };
                     let keep = if mime == "text/plain" { !text.is_empty() } else { !text.trim().is_empty() };
                     if keep && text.len() <= max {
+                        if mime == "text/plain" {
+                            has_plain = true;
+                        }
                         flavors.push(Flavor::new(flavor_mime, text.into_bytes()));
                     }
                 }
-                if flavors.is_empty()
+                if !has_plain
                     && let Some(img_mime) = types.iter().find(|t| t.starts_with("image/"))
                     && let Ok(blob_val) = wasm_bindgen_futures::JsFuture::from(item.get_type(img_mime)).await
                     && let Ok(blob) = blob_val.dyn_into::<web_sys::Blob>()
@@ -388,7 +396,7 @@ fn read_browser_clipboard(late: LateOffers, ctx: egui::Context, messages: Rc<Ref
                     && let Ok(buf) = wasm_bindgen_futures::JsFuture::from(blob.array_buffer()).await
                 {
                     let bytes = js_sys::Uint8Array::new(&buf).to_vec();
-                    flavors.push(Flavor::new(img_mime.clone(), bytes));
+                    flavors = vec![Flavor::new(img_mime.clone(), bytes)];
                 }
             }
         } else if has_read_text && let Ok(text_val) = wasm_bindgen_futures::JsFuture::from(clipboard.read_text()).await {

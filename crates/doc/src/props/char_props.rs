@@ -584,14 +584,24 @@ impl CharProps {
         c
     }
 
+    /// Theme colour metadata that still describes the run's explicit RGB, if any.
+    pub fn matching_color_theme(&self) -> Option<ThemeColorRef> {
+        let TextColor::Rgb(rgb) = self.color? else { return None };
+        self.color_theme.filter(|tc| tc.rgb.is_none_or(|r| r == rgb))
+    }
+
     /// The fields of `self` that differ from `base` (equal ones unset): what `self` adds when
     /// overlaid on `base`.
     pub fn minus(mut self, base: &CharProps) -> CharProps {
         let font = self.font.clone();
         let color = self.color;
+        let color_theme = self.matching_color_theme();
         self.minus_text_style(base);
         self.minus_latin_theme(base, font);
-        self.minus_color_theme(base, color);
+        if color.is_some() && color_theme != base.matching_color_theme() {
+            self.color = color;
+        }
+        self.color_theme = self.color.and(color_theme);
         self.minus_run_visibility(base);
         self.minus_script_style(base);
         self.minus_document_marks(base);
@@ -606,17 +616,6 @@ impl CharProps {
         }
         if self.font.is_some() {
             (self.font_ascii_theme, self.font_hansi_theme) = keep;
-        }
-    }
-
-    fn minus_color_theme(&mut self, base: &CharProps, color: Option<TextColor>) {
-        let keep = self.color_theme;
-        drop_same_fields!(self, base; color_theme);
-        if self.color.is_none() && color.is_some() && keep != base.color_theme {
-            self.color = color;
-        }
-        if self.color.is_some() {
-            self.color_theme = keep;
         }
     }
 
@@ -688,9 +687,7 @@ impl CharProps {
 
     fn overlay_color_theme(&mut self, patch: &CharProps) {
         if patch.color.is_some() {
-            self.color_theme = patch.color_theme;
-        } else {
-            overlay_fields!(self, patch; color_theme);
+            self.color_theme = patch.matching_color_theme();
         }
     }
 
@@ -768,6 +765,7 @@ impl CharProps {
             link: None,
             link_tooltip: None,
             link_history: None,
+            color_theme: self.matching_color_theme(),
             toc_hyperlink_style: None,
             ins: None,
             del: None,

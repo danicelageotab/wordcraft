@@ -69,6 +69,20 @@ mod tests {
     }
 
     #[test]
+    fn theme_color_diffs_and_overlays_follow_the_explicit_rgb() {
+        let rgb = Rgb(1, 2, 3);
+        let metadata = ThemeColorRef { slot: ThemeColorSlot::Accent1, tint: None, shade: None, rgb: Some(rgb) };
+        let themed = CharProps { color: Some(TextColor::Rgb(rgb)), color_theme: Some(metadata), ..Default::default() };
+        let fixed = CharProps { color_theme: None, ..themed.clone() };
+        assert_eq!(themed.clone().overlaid(&fixed.clone().minus(&themed)), fixed);
+        assert_eq!(fixed.clone().overlaid(&themed.clone().minus(&fixed)), themed);
+
+        let inherited = CharProps { color: None, ..themed.clone() };
+        assert_eq!(fixed.clone().overlaid(&inherited), fixed);
+        assert!(inherited.formatting().is_empty());
+    }
+
+    #[test]
     fn borders_overlay_per_side() {
         let thin = Border::single(0.5);
         let thick = Border::single(2.0);

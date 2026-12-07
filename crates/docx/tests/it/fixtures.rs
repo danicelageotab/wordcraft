@@ -2246,6 +2246,39 @@ fn theme_colour_wins_over_the_fixed_colour() {
     assert!(near(Some(TextColor::Rgb(fill)), Rgb(0xFB, 0xE4, 0xD5)), "{fill:?}");
 }
 
+#[test]
+fn themed_run_saves_theme_attributes_only_while_they_match() {
+    let body =
+        r#"<w:p><w:r><w:rPr><w:color w:val="000000" w:themeColor="accent1" w:themeTint="99" w:themeShade="7F"/></w:rPr><w:t>a</w:t></w:r></w:p>"#;
+    let mut d = themed_docx(body, "", None);
+    let imported = paras(&d)[0].props_of_char(0).color;
+    assert!(near(imported, Rgb(0x8E, 0xAA, 0xDB)), "{imported:?}");
+
+    let assert_saved = |doc: &Document, color, keep_theme: bool| {
+        let bytes = wordcraft_docx::write(doc).unwrap();
+        let xml = text(&unzip(&bytes), "word/document.xml");
+        for (attr, value) in [("w:themeColor", "accent1"), ("w:themeTint", "99"), ("w:themeShade", "7F")] {
+            let expected = keep_theme.then_some(value);
+            assert_eq!(attr_values(&xml, "w:color", attr).as_slice(), expected.as_slice(), "{attr}: {xml}");
+        }
+        let reopened = wordcraft_docx::read(&bytes).unwrap();
+        assert_eq!(paras(&reopened)[0].props_of_char(0).color, color);
+        assert_eq!(reopened.settings.theme_colors[4], doc.settings.theme_colors[4]);
+    };
+    assert_saved(&d, imported, true);
+
+    let accent = std::mem::replace(&mut d.settings.theme_colors[4], Rgb(0xFF, 0, 0));
+    assert_saved(&d, imported, false);
+    d.settings.theme_colors[4] = accent;
+
+    // Edit only the explicit colour, leaving the imported theme metadata on the run.
+    for color in [Some(TextColor::Rgb(Rgb(1, 2, 3))), None] {
+        let Block::Para(p) = Arc::make_mut(&mut d.body[0]) else { panic!("expected the themed paragraph") };
+        p.runs[0].props.color = color;
+        assert_saved(&d, color, false);
+    }
+}
+
 /// `w:shd w:val="nil"` paints nothing despite its fill: a CV template's red cell showed over the name.
 #[test]
 fn nil_shading_paints_no_fill() {

@@ -416,6 +416,21 @@ pub struct WordApp {
     pub(crate) fonts_frames: u8,
     /// Only a successfully published copy may reuse this window's private fragment.
     pub clipboard_published: bool,
+    /// Plain text carried by `egui::Event::Paste` during the active `run_with_pasted` call,
+    /// used as a fallback if the platform clipboard does not expose it directly.
+    pub(crate) event_paste_text: Option<String>,
+    /// Web: the current frame's `RawInput` contains an `egui::Event::Paste` or `PasteImage`,
+    /// so `paste_arrived` leaves delivery to that event while keeping `EventClipboard`'s rich
+    /// flavors readable for the frame.
+    pub(crate) paste_event_this_frame: bool,
+    /// True while running a paste command fired from a key chord, so `system_clipboard::fill`
+    /// does not trigger the web async clipboard read when a browser `paste` event follows.
+    pub(crate) from_key_paste: bool,
+    /// Web: paste command waiting for an asynchronous `Services::read_clipboard` offer to arrive.
+    pub(crate) pending_paste_command: Option<String>,
+    /// True once `paste_arrived` has processed this frame's `ClipboardHandle::arrived()` offer,
+    /// preventing rerun passes within the same frame from pasting a second time.
+    pub(crate) paste_arrived_handled: bool,
     pub printing: printing::State,
     print_feedback_seen: Option<printing::Feedback>,
     /// Which job message is current: bumped when a job starts and whenever the message changes,

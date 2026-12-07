@@ -363,7 +363,12 @@ impl WordApp {
                 self.edits = host;
                 self.edits_gesture = None;
             }
-            let result = if fired.source == FireSource::Automation { self.execute(id, params) } else { self.run(id, params) };
+            let pasted = fired.pasted.as_ref().and_then(|c| c.text.as_deref());
+            if pasted.is_some() && (self.ui.backstage || self.modal_open()) {
+                continue;
+            }
+            let result =
+                if fired.source == FireSource::Automation { self.execute(id, params) } else { self.run_with_pasted(id, params, pasted, from_key) };
             if from_key && result.is_ok() {
                 crate::announce::after_shortcut(self, id, ctx);
             }

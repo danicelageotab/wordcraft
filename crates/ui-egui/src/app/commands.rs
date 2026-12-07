@@ -35,6 +35,17 @@ impl WordApp {
         result
     }
 
+    /// Run a command while exposing plain text carried by the platform's `Event::Paste` as a
+    /// fallback for [`system_clipboard::fill`]. Both fields are restored on return.
+    pub(crate) fn run_with_pasted(&mut self, id: &str, params: Value, pasted: Option<&str>, from_key: bool) -> Result<Value, String> {
+        let prev_text = std::mem::replace(&mut self.event_paste_text, pasted.map(str::to_owned));
+        let prev_key = std::mem::replace(&mut self.from_key_paste, from_key);
+        let result = self.run(id, params);
+        self.event_paste_text = prev_text;
+        self.from_key_paste = prev_key;
+        result
+    }
+
     /// Run a command the user asked for (ribbon, shortcut, Backstage, file drop). New, Open,
     /// Close, Envelopes, Labels and Finish & Merge on a document with unsaved changes first ask
     /// Save / Don't Save / Cancel, and the command runs once that is answered (`ui.saveChanges`).

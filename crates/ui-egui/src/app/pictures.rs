@@ -69,12 +69,40 @@ impl WordApp {
         }
     }
 
+    /// Web: record whether this frame's `RawInput` carries a browser paste event (`Event::Paste`
+    /// or `Event::PasteImage`). When true, `paste_arrived` skips running `edit.paste` so the
+    /// focused control, equation, canvas, or command board consumes that event once while reading
+    /// rich flavors (`text/html`, `text/rtf`, `text/plain`) from `EventClipboard`.
+    pub fn note_paste_event(&mut self, present: bool) {
+        self.paste_event_this_frame = present;
+        if present {
+            self.pending_paste_command = None;
+        }
+    }
+
+    /// Web: drop a pending button/menu paste command after an asynchronous `read_clipboard`
+    /// completed without offering any clipboard flavors (empty or permission denied).
+    pub fn clear_pending_paste(&mut self) {
+        self.pending_paste_command = None;
+    }
+
     /// A paste the host delivered as an event (the browser's): run Paste once when the page is the
     /// edit target, otherwise leave it so the focused field's own paste applies (a text field
     /// ignores a picture). `arrived` holds in every pass of the frame, so this runs once per
-    /// frame, from `frame_input`.
+    /// frame, from `logic`.
     pub(crate) fn paste_arrived(&mut self, ctx: &egui::Context) {
+        if self.paste_event_this_frame || self.paste_arrived_handled {
+            return;
+        }
         if !ClipboardHandle::of(ctx).arrived() {
+            return;
+        }
+        self.paste_arrived_handled = true;
+        if let Some(cmd) = self.pending_paste_command.take() {
+            if !self.ui.backstage && !self.modal_open() {
+                let _ = self.run(&cmd, json!({}));
+                self.canvas.focus_page(ctx);
+            }
             return;
         }
         if std::mem::take(&mut self.canvas.ignore_next_paste) {

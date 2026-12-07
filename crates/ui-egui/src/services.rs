@@ -15,6 +15,11 @@ pub struct Services {
     pub forget_font: Option<Box<dyn Fn(&str)>>,
     /// Web: request browser to query and load local installed fonts (`window.queryLocalFonts()`).
     pub load_system_fonts: Option<Box<dyn Fn()>>,
+    /// Web: read the browser's async Clipboard API (`navigator.clipboard.read()` / `readText()`)
+    /// when a Paste button or menu item runs outside a browser `paste` event. Once the flavors
+    /// arrive via [`craft::platform::clipboard::LateOffers`], `WordApp::paste_arrived` runs the
+    /// pending paste command. `None` on desktop, where the system clipboard reads synchronously.
+    pub read_clipboard: Option<Box<dyn Fn()>>,
     /// Desktop: File › Options › General › Make WordCraft the default for Word documents (#295),
     /// only from that button (never a programmatic command). Windows opens the Settings app's
     /// Default apps page (apps can't set defaults themselves); Linux and BSD set it with

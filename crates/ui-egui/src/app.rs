@@ -135,6 +135,11 @@ impl WordApp {
             ctx: None,
             ime_origin: false,
             user_origin: false,
+            event_paste_text: None,
+            paste_event_this_frame: false,
+            from_key_paste: false,
+            pending_paste_command: None,
+            paste_arrived_handled: false,
             read_aloud_error: None,
             autosave_path: None,
             autosave_choice: None,
@@ -265,6 +270,7 @@ impl WordApp {
     /// command states, host). It runs before `logic`, so what needs the frame's own flags
     /// (a late paste, the control channel) is in `logic`.
     pub fn frame_input(&mut self, out: FrameOutput) -> FrameInput {
+        self.paste_arrived_handled = false;
         if let Some(ctx) = self.ctx.clone() {
             // The commands the last pass's keys fired act for whoever pressed them: an agent's
             // run inside its folders, as that pass did.

@@ -99,13 +99,53 @@ pub(crate) fn paste(app: &mut WordApp, allow_bitmap: bool) -> Option<Result<Valu
     Some(r)
 }
 
-/// Encode the bounded native bitmap through the same path for ordinary and mixed clipboard pastes.
-pub(crate) fn bitmap_png(clip: &ClipboardHandle) -> Result<Option<Vec<u8>>, String> {
-    let image = clip.read_image().map_err(|e| match e {
+/// Encoded raster image MIME types browsers place on the clipboard (DOM `paste` / Async Clipboard API).
+const ENCODED_IMAGE_MIMES: &[&str] = &["image/png", "image/jpeg", "image/webp", "image/gif", "image/bmp", "image/tiff"];
+
+fn clipboard_image_error(e: ClipboardError) -> String {
+    match e {
         ClipboardError::TooLarge { .. } => "the clipboard picture is too large to paste".to_string(),
         e => crate::i18n::fmt(tl!("The picture on the clipboard couldn't be read: {error}"), &[("error", &e.to_string())]),
-    })?;
-    image.map(|image| png_from_rgba(image.width as usize, image.height as usize, image.rgba)).transpose()
+    }
+}
+
+/// Decode an encoded `image/*` clipboard flavor (such as a browser's `image/png`) under the same
+/// side/pixel bounds as native bitmaps, and return PNG bytes.
+fn encoded_image_png(clip: &ClipboardHandle) -> Result<Option<Vec<u8>>, String> {
+    let flavor = match clip.read(ENCODED_IMAGE_MIMES).map_err(clipboard_image_error)? {
+        Some(f) => Some(f),
+        None => match clip.formats().into_iter().find(|m| m.starts_with("image/")) {
+            Some(mime) => clip.read(&[mime.as_str()]).map_err(clipboard_image_error)?,
+            None => None,
+        },
+    };
+    let Some(flavor) = flavor else { return Ok(None) };
+    if flavor.data.len() as u64 > MAX_FILE_BYTES {
+        return Err("the clipboard picture is too large to paste".into());
+    }
+    let (w, h) = wordcraft_geom::picture::dimensions(&flavor.data).ok_or_else(|| "the clipboard picture is damaged or unsupported".to_string())?;
+    let pixels = (w as usize).checked_mul(h as usize);
+    if w == 0
+        || h == 0
+        || w as usize > system_clipboard::MAX_SIDE
+        || h as usize > system_clipboard::MAX_SIDE
+        || pixels.is_none_or(|n| n > system_clipboard::MAX_PIXELS)
+    {
+        return Err("the clipboard picture is too large to paste".into());
+    }
+    let budget = (system_clipboard::MAX_PIXELS as u64).saturating_mul(8);
+    let img = wordcraft_geom::picture::decode_for_drawing(&flavor.data, budget, system_clipboard::MAX_SIDE as u32)
+        .map_err(|e| format!("couldn't read the clipboard picture: {e}"))?;
+    wordcraft_geom::picture::encode_png(&img).map_err(|e| format!("couldn't read the clipboard picture: {e}")).map(Some)
+}
+
+/// Encode the bounded native bitmap (or encoded `image/*` flavor on Web) through the same path for
+/// ordinary and mixed clipboard pastes.
+pub(crate) fn bitmap_png(clip: &ClipboardHandle) -> Result<Option<Vec<u8>>, String> {
+    if let Some(image) = clip.read_image().map_err(clipboard_image_error)? {
+        return png_from_rgba(image.width as usize, image.height as usize, image.rgba).map(Some);
+    }
+    encoded_image_png(clip)
 }
 
 pub(crate) fn insert_bitmap(app: &mut WordApp, png: &[u8]) -> Result<Value, String> {
@@ -118,8 +158,8 @@ pub(crate) fn insert_bitmap(app: &mut WordApp, png: &[u8]) -> Result<Value, Stri
 /// Paste Special to offer. `None` when there is none, or it is too large or unreadable.
 pub(crate) fn clipboard_png(app: &WordApp) -> Option<Vec<u8>> {
     let clip = system_clipboard::handle(app)?;
-    if let Some(image) = clip.read_image().ok().flatten() {
-        return png_from_rgba(image.width as usize, image.height as usize, image.rgba).ok();
+    if let Ok(Some(png)) = bitmap_png(&clip) {
+        return Some(png);
     }
     let path = clip.read_files().ok().flatten()?.into_iter().take(MAX_FILES).find(|p| is_picture_file(p))?;
     read_picture_file(&path, MAX_FILE_BYTES.min(wordcraft_engine::cmd::paste::MAX_PICTURE_BYTES as u64 / 4 * 3))

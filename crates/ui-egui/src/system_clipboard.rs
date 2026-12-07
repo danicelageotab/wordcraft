@@ -18,9 +18,9 @@ use wordcraft_engine::cmd::paste::{MAX_PASTE_BYTES, MAX_PICTURE_BYTES};
 use crate::{WordApp, paste_picture};
 
 /// Longest side of a copied picture, in pixels.
-const MAX_SIDE: usize = 16_000;
+pub(crate) const MAX_SIDE: usize = 16_000;
 /// Most pixels in a copied picture (200 MB of RGBA).
-const MAX_PIXELS: usize = 50_000_000;
+pub(crate) const MAX_PIXELS: usize = 50_000_000;
 
 /// The commands that paste the clipboard.
 pub(crate) fn is_paste(id: &str) -> bool {
@@ -199,13 +199,12 @@ pub(crate) fn fill(app: &mut WordApp, id: &str, params: &mut Value) -> PasteFill
             return PasteFill::Handled(r);
         }
         if app.session.math.is_none()
-            && !cfg!(target_arch = "wasm32")
             && html.is_some_and(|html| single_image_offer(html, text))
             && let Ok(Some(png)) = paste_picture::bitmap_png(&clip)
         {
             return PasteFill::Handled(paste_picture::insert_bitmap(app, &png));
         }
-        if text.is_none() && app.session.math.is_none() && !cfg!(target_arch = "wasm32") {
+        if text.is_none() && app.session.math.is_none() {
             return PasteFill::BitmapIfEmpty;
         }
     }

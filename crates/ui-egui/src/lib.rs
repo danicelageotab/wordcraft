@@ -423,8 +423,9 @@ pub struct WordApp {
     /// so `paste_arrived` leaves delivery to that event while keeping `EventClipboard`'s rich
     /// flavors readable for the frame.
     pub(crate) paste_event_this_frame: bool,
-    /// True while running a paste command fired from a key chord, so `system_clipboard::fill`
-    /// does not trigger the web async clipboard read when a browser `paste` event follows.
+    /// True while running a paste command fired from a key chord that triggers a browser DOM
+    /// `paste` event (`edit.paste` / `Mod+Shift+V`), so `system_clipboard::fill` does not trigger
+    /// the web async clipboard read.
     pub(crate) from_key_paste: bool,
     /// Web: paste command waiting for an asynchronous `Services::read_clipboard` offer to arrive.
     pub(crate) pending_paste_command: Option<String>,

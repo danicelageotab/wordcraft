@@ -6,8 +6,8 @@ use super::{Value, WordApp, json};
 /// Backstage or dialog is open (#1349). A focused text field (comment, Find box) means the page
 /// does not have focus, so `canvas_focused` already covers it; egui's own "wants keyboard input"
 /// is true for the focused page itself and can't be used.
-fn paste_target(canvas_focused: bool, backstage: bool, dialog: bool) -> bool {
-    canvas_focused && !backstage && !dialog
+fn paste_target(window_focused: bool, canvas_focused: bool, backstage: bool, dialog: bool) -> bool {
+    window_focused && canvas_focused && !backstage && !dialog
 }
 
 impl WordApp {
@@ -91,7 +91,31 @@ impl WordApp {
     /// ignores a picture). `arrived` holds in every pass of the frame, so this runs once per
     /// frame, from `logic`.
     pub(crate) fn paste_arrived(&mut self, ctx: &egui::Context) {
-        if self.paste_event_this_frame || self.paste_arrived_handled {
+        if self.paste_arrived_handled {
+            return;
+        }
+        // When Mod+Shift+V and the browser's paired `Event::Paste` arrive in the same frame,
+        // `craft` consumes `Key::V` for `edit.pasteFormat` and swallows the sibling `Event::Paste`
+        // before `page_input` sees it. Handle the same-frame pair here while `EventClipboard` is
+        // still live, and tell next frame's `run_fired` not to arm `ignore_next_paste` or
+        // `paste_next_as_text` for a later paste.
+        if self.paste_event_this_frame {
+            if self.canvas.paste_event_follows_chord && crate::keys::mod_shift_v_pressed_this_frame(ctx) {
+                self.paste_arrived_handled = true;
+                self.canvas.paste_event_consumed_same_frame = true;
+                if self.session.painter.is_none()
+                    && self.session.copied_format.is_none()
+                    && paste_target(ctx.input(|i| i.focused), self.canvas.focused(ctx), self.ui.backstage, self.modal_open())
+                {
+                    let pasted = ctx.input(|i| {
+                        i.events.iter().find_map(|e| match e {
+                            egui::Event::Paste(text) => Some(text.clone()),
+                            _ => None,
+                        })
+                    });
+                    let _ = self.run_with_pasted("edit.pasteText", json!({}), pasted.as_deref(), false);
+                }
+            }
             return;
         }
         if !ClipboardHandle::of(ctx).arrived() {
@@ -101,7 +125,9 @@ impl WordApp {
         if let Some(cmd) = self.pending_paste_command.take() {
             if !self.ui.backstage && !self.modal_open() {
                 let _ = self.run(&cmd, json!({}));
-                self.canvas.focus_page(ctx);
+                if !self.modal_open() {
+                    self.canvas.focus_page(ctx);
+                }
             }
             return;
         }
@@ -109,9 +135,22 @@ impl WordApp {
             self.canvas.paste_wait_since = None;
             return;
         }
+        let same_frame_shift_v = self.canvas.paste_event_follows_chord && crate::keys::mod_shift_v_pressed_this_frame(ctx);
+        if same_frame_shift_v {
+            self.canvas.paste_event_consumed_same_frame = true;
+            if self.session.painter.is_some() || self.session.copied_format.is_some() {
+                return;
+            }
+        }
+        let paste_cmd = if same_frame_shift_v || std::mem::take(&mut self.canvas.paste_next_as_text) {
+            self.canvas.paste_wait_since = None;
+            "edit.pasteText"
+        } else {
+            "edit.paste"
+        };
         // PLAN(canvas-w9): cv.A10 `CanvasState::focused(&self, &egui::Context) -> bool`
-        if paste_target(self.canvas.focused(ctx), self.ui.backstage, self.modal_open()) {
-            let _ = self.run("edit.paste", json!({}));
+        if paste_target(ctx.input(|i| i.focused), self.canvas.focused(ctx), self.ui.backstage, self.modal_open()) {
+            let _ = self.run(paste_cmd, json!({}));
         } else {
             log::debug!("pasted content ignored: the document is not the edit target");
         }

@@ -125,3 +125,109 @@ fn unnamed_table_style_omits_w_name_on_round_trip() {
     assert!(back.styles.get("Table1").unwrap().omit_name);
     assert!(!back.styles.get("NamedTable").unwrap().omit_name);
 }
+
+/// GEOAPP-1816 extended synthetic acceptance matrix: conditional `w:tblStylePr/w:trPr` must
+/// round-trip across (1) direct `w:trPr` + conditional `firstRow`/`band1Horz`, (2) conditional
+/// `firstRow` with omitted `w:name`, and (3) conditional `firstRow`/`band1Horz` with ambient
+/// `w:name="Normal Table"`.
+#[test]
+fn conditional_table_style_row_properties_synthetic_matrix() {
+    use wordcraft_doc::styles::TablePart;
+
+    // Case 1: Direct w:trPr + conditional firstRow (cantSplit + tblHeader) and band1Horz
+    // (cantSplit), 57 rows, with pPr/rPr/trPr/tcPr schema-order check.
+    let case1_styles = concat!(
+        r#"<w:style w:type="table" w:styleId="DirectAndCond">"#,
+        r#"<w:name w:val="DirectAndCond"/>"#,
+        r#"<w:tblPr><w:tblStyleRowBandSize w:val="1"/></w:tblPr>"#,
+        r#"<w:trPr><w:cantSplit/></w:trPr>"#,
+        r#"<w:tblStylePr w:type="firstRow">"#,
+        r#"<w:pPr><w:jc w:val="center"/></w:pPr>"#,
+        r#"<w:rPr><w:b/></w:rPr>"#,
+        r#"<w:trPr><w:cantSplit/><w:tblHeader/></w:trPr>"#,
+        r#"<w:tcPr><w:shd w:val="clear" w:color="auto" w:fill="D9E2F3"/></w:tcPr>"#,
+        r#"</w:tblStylePr>"#,
+        r#"<w:tblStylePr w:type="band1Horz">"#,
+        r#"<w:trPr><w:cantSplit/></w:trPr>"#,
+        r#"</w:tblStylePr>"#,
+        r#"</w:style>"#,
+    );
+    let rows57: String = (0..57).map(|i| row("", &format!("Row {i}"))).collect();
+    let body1 = format!(
+        r#"<w:tbl><w:tblPr><w:tblStyle w:val="DirectAndCond"/></w:tblPr><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid>{rows57}</w:tbl><w:p/>"#
+    );
+    let d1 = wordcraft_docx::read(&docx(&body1, case1_styles)).unwrap();
+    let out1 = wordcraft_docx::write(&d1).unwrap();
+    let sxml1 = part(&out1, "word/styles.xml");
+    let st1 = sxml1.split(r#"w:styleId="DirectAndCond""#).nth(1).and_then(|s| s.split("</w:style>").next()).unwrap();
+    assert!(st1.contains(r#"<w:trPr><w:cantSplit/></w:trPr>"#), "direct w:trPr kept: {st1}");
+    let fr1 = st1.split(r#"<w:tblStylePr w:type="firstRow">"#).nth(1).and_then(|s| s.split("</w:tblStylePr>").next()).unwrap();
+    assert!(fr1.contains(r#"<w:trPr><w:cantSplit/><w:tblHeader/></w:trPr>"#), "firstRow trPr kept: {fr1}");
+    let pos = ["<w:pPr>", "<w:rPr>", "<w:trPr>", "<w:tcPr>"].map(|tag| fr1.find(tag).unwrap_or_else(|| panic!("{tag} missing: {fr1}")));
+    assert!(pos.is_sorted(), "CT_TblStylePr child order pPr -> rPr -> trPr -> tcPr: {fr1}");
+    let bh1 = st1.split(r#"<w:tblStylePr w:type="band1Horz">"#).nth(1).and_then(|s| s.split("</w:tblStylePr>").next()).unwrap();
+    assert!(bh1.contains(r#"<w:trPr><w:cantSplit/></w:trPr>"#), "band1Horz trPr kept: {bh1}");
+    let back1 = wordcraft_docx::read(&out1).unwrap();
+    assert_eq!(back1.body.iter().find_map(|b| b.as_table()).unwrap().rows.len(), 57);
+    let b1 = back1.styles.get("DirectAndCond").unwrap();
+    assert!(b1.table.as_ref().and_then(|t| t.row.as_ref()).is_some_and(|r| r.cant_split));
+    assert!(b1.table_part(TablePart::FirstRow).row.as_ref().is_some_and(|r| r.cant_split && r.header));
+    assert!(b1.table_part(TablePart::Band1Horz).row.as_ref().is_some_and(|r| r.cant_split && !r.header));
+
+    // Case 2: Conditional firstRow + omitted source w:name (no synthetic w:name added).
+    let case2_styles = concat!(
+        r#"<w:style w:type="table" w:styleId="Table1">"#,
+        r#"<w:tblPr><w:tblCellMar><w:top w:w="0" w:type="dxa"/></w:tblCellMar></w:tblPr>"#,
+        r#"<w:tblStylePr w:type="firstRow"><w:trPr><w:cantSplit/><w:tblHeader/></w:trPr></w:tblStylePr>"#,
+        r#"</w:style>"#,
+    );
+    let body2 = format!(
+        r#"<w:tbl><w:tblPr><w:tblStyle w:val="Table1"/></w:tblPr><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid>{}{}</w:tbl><w:p/>"#,
+        row("", "Header"),
+        row("", "Body"),
+    );
+    let d2 = wordcraft_docx::read(&docx(&body2, case2_styles)).unwrap();
+    let out2 = wordcraft_docx::write(&d2).unwrap();
+    let sxml2 = part(&out2, "word/styles.xml");
+    let st2 = sxml2.split(r#"w:styleId="Table1""#).nth(1).and_then(|s| s.split("</w:style>").next()).unwrap();
+    assert!(!st2.contains("<w:name"), "unnamed table style must not gain <w:name>: {st2}");
+    let fr2 = st2.split(r#"<w:tblStylePr w:type="firstRow">"#).nth(1).and_then(|s| s.split("</w:tblStylePr>").next()).unwrap();
+    assert!(fr2.contains(r#"<w:trPr><w:cantSplit/><w:tblHeader/></w:trPr>"#), "firstRow trPr kept: {fr2}");
+    let back2 = wordcraft_docx::read(&out2).unwrap();
+    let b2 = back2.styles.get("Table1").unwrap();
+    assert!(b2.omit_name);
+    assert!(b2.table_part(TablePart::FirstRow).row.as_ref().is_some_and(|r| r.cant_split && r.header));
+
+    // Case 3: Conditional firstRow + band1Horz + ambient w:name="Normal Table".
+    let case3_styles = concat!(
+        r#"<w:style w:type="table" w:styleId="TableNormal">"#,
+        r#"<w:name w:val="Normal Table"/>"#,
+        r#"<w:tblPr><w:tblStyleRowBandSize w:val="1"/></w:tblPr>"#,
+        r#"<w:tblStylePr w:type="firstRow"><w:trPr><w:cantSplit/><w:tblHeader/></w:trPr></w:tblStylePr>"#,
+        r#"<w:tblStylePr w:type="band1Horz"><w:trPr><w:cantSplit/><w:tblHeader w:val="0"/></w:trPr></w:tblStylePr>"#,
+        r#"<w:tblStylePr w:type="wholeTable"><w:trPr><w:cantSplit w:val="0"/></w:trPr></w:tblStylePr>"#,
+        r#"</w:style>"#,
+    );
+    let body3 = format!(
+        r#"<w:tbl><w:tblPr><w:tblStyle w:val="TableNormal"/></w:tblPr><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid>{}{}</w:tbl><w:p/>"#,
+        row("", "Header"),
+        row("", "Body"),
+    );
+    let d3 = wordcraft_docx::read(&docx(&body3, case3_styles)).unwrap();
+    let out3 = wordcraft_docx::write(&d3).unwrap();
+    let sxml3 = part(&out3, "word/styles.xml");
+    let st3 = sxml3.split(r#"w:styleId="TableNormal""#).nth(1).and_then(|s| s.split("</w:style>").next()).unwrap();
+    assert!(st3.contains(r#"<w:name w:val="Normal Table"/>"#), "ambient w:name retained: {st3}");
+    let fr3 = st3.split(r#"<w:tblStylePr w:type="firstRow">"#).nth(1).and_then(|s| s.split("</w:tblStylePr>").next()).unwrap();
+    assert!(fr3.contains(r#"<w:trPr><w:cantSplit/><w:tblHeader/></w:trPr>"#), "firstRow trPr kept: {fr3}");
+    let bh3 = st3.split(r#"<w:tblStylePr w:type="band1Horz">"#).nth(1).and_then(|s| s.split("</w:tblStylePr>").next()).unwrap();
+    assert!(bh3.contains(r#"<w:trPr><w:cantSplit/><w:tblHeader w:val="0"/></w:trPr>"#), "band1Horz trPr kept: {bh3}");
+    let wt3 = st3.split(r#"<w:tblStylePr w:type="wholeTable">"#).nth(1).and_then(|s| s.split("</w:tblStylePr>").next()).unwrap();
+    assert!(wt3.contains(r#"<w:trPr><w:cantSplit w:val="0"/></w:trPr>"#), "wholeTable trPr kept: {wt3}");
+    let back3 = wordcraft_docx::read(&out3).unwrap();
+    let b3 = back3.styles.get("TableNormal").unwrap();
+    assert!(!b3.omit_name && b3.name == "Normal Table");
+    assert!(b3.table_part(TablePart::FirstRow).row.as_ref().is_some_and(|r| r.cant_split && r.header));
+    assert!(b3.table_part(TablePart::Band1Horz).row.as_ref().is_some_and(|r| r.cant_split && r.header_off));
+    assert!(b3.table_part(TablePart::WholeTable).row.as_ref().is_some_and(|r| r.cant_split_off));
+}

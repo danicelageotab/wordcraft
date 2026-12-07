@@ -285,6 +285,62 @@ impl RowProps {
         }
         self
     }
+
+    /// Apply `patch` (a derived table style or override) over these row properties: what `patch`
+    /// sets wins.
+    pub fn overlay(&mut self, patch: &RowProps) {
+        if patch.height.is_some() {
+            self.height = patch.height;
+            self.height_rule = patch.height_rule;
+        }
+        if patch.header {
+            self.header = true;
+            self.header_off = false;
+        } else if patch.header_off {
+            self.header = false;
+            self.header_off = true;
+        }
+        if patch.cant_split {
+            self.cant_split = true;
+            self.cant_split_off = false;
+        } else if patch.cant_split_off {
+            self.cant_split = false;
+            self.cant_split_off = true;
+        }
+        if patch.exceptions.is_some() {
+            self.exceptions = patch.exceptions.clone();
+        }
+        if patch.grid_before > 0 {
+            self.grid_before = patch.grid_before;
+        }
+        if patch.w_before.is_some() {
+            self.w_before = patch.w_before;
+        }
+        if patch.grid_after > 0 {
+            self.grid_after = patch.grid_after;
+        }
+        if patch.w_after.is_some() {
+            self.w_after = patch.w_after;
+        }
+        if patch.align.is_some() {
+            self.align = patch.align;
+        }
+        if patch.hidden {
+            self.hidden = true;
+        }
+        if patch.cell_spacing.is_some() {
+            self.cell_spacing = patch.cell_spacing;
+        }
+        if patch.fmt_change.is_some() {
+            self.fmt_change = patch.fmt_change.clone();
+        }
+        if patch.ins.is_some() {
+            self.ins = patch.ins;
+        }
+        if patch.del.is_some() {
+            self.del = patch.del;
+        }
+    }
 }
 
 fn is_zero(v: &u32) -> bool {

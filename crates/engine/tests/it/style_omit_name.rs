@@ -53,3 +53,28 @@ fn modify_style_preserves_omit_name_unless_renamed() {
     assert!(!p.omit_name, "renaming via styles.modify must clear omit_name");
     assert_eq!(p.name, "Renamed Para");
 }
+
+#[test]
+fn modify_table_style_preserves_conditional_row_properties() {
+    use wordcraft_doc::props::RowProps;
+    use wordcraft_doc::styles::{PartFormat, TablePart};
+
+    let mut s = Session::new(Document::new());
+    {
+        let mut st = Style { id: "CondTbl".into(), name: "CondTbl".into(), kind: StyleKind::Table, ..Default::default() };
+        st.set_table_part(
+            TablePart::FirstRow,
+            PartFormat { row: Some(RowProps { cant_split: true, header: true, ..Default::default() }), ..Default::default() },
+        );
+        st.set_table_part(TablePart::Band1Horz, PartFormat { row: Some(RowProps { cant_split: true, ..Default::default() }), ..Default::default() });
+        Arc::make_mut(&mut s.doc.styles).upsert(st);
+    }
+
+    run(&mut s, "table.modifyStyle", json!({"style": "CondTbl", "headerRow": {"bold": true, "fill": "D9E2F3"}}));
+    let st = s.doc.styles.get("CondTbl").unwrap();
+    let fr = st.table_part(TablePart::FirstRow);
+    assert_eq!(fr.chr.bold, Some(true));
+    assert!(fr.row.as_ref().is_some_and(|r| r.cant_split && r.header), "firstRow row props kept after modifyStyle");
+    let bh = st.table_part(TablePart::Band1Horz);
+    assert!(bh.row.as_ref().is_some_and(|r| r.cant_split && !r.header), "band1Horz row props kept after modifyStyle");
+}

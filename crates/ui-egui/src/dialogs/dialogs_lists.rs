@@ -19,6 +19,7 @@ use craft::ui::text::{NumberField, TextField};
 use egui::{Color32, Rect, Ui, pos2};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use wordcraft_doc::numbering::{custom_format_label, custom_pad_width};
 use wordcraft_doc::section::NumFormat;
 use wordcraft_engine::cmd::lists::{LEVELS, caret_list, level_json, levels_of};
 
@@ -28,18 +29,23 @@ use crate::WordApp;
 use crate::colors::{AutoFace, ColorFieldEmpty, Palette};
 use crate::options::lengths;
 
-/// Number styles a level can have: OOXML name and a sample.
-const STYLES: [(&str, &str); 10] = [
-    ("decimal", "1, 2, 3, …"),
-    ("lowerLetter", "a, b, c, …"),
-    ("upperLetter", "A, B, C, …"),
-    ("lowerRoman", "i, ii, iii, …"),
-    ("upperRoman", "I, II, III, …"),
-    ("decimalZero", "01, 02, 03, …"),
-    ("ordinal", "1st, 2nd, 3rd, …"),
-    ("cardinalText", "One, Two, Three, …"),
-    ("bullet", "•"),
-    ("none", ""),
+/// Number styles a level can have: OOXML name, the Word 2010 custom pattern (`w:format`) it
+/// writes with that name as its fallback, and a sample. The padded styles are the ones Word lists
+/// for patent paragraph numbering (`[0001]`, GEOAPP-1988).
+const STYLES: [(&str, Option<&str>, &str); 13] = [
+    ("decimal", None, "1, 2, 3, …"),
+    ("lowerLetter", None, "a, b, c, …"),
+    ("upperLetter", None, "A, B, C, …"),
+    ("lowerRoman", None, "i, ii, iii, …"),
+    ("upperRoman", None, "I, II, III, …"),
+    ("decimalZero", None, "01, 02, 03, …"),
+    ("decimal", Some("001, 002, 003, ..."), "001, 002, 003, …"),
+    ("decimal", Some("0001, 0002, 0003, ..."), "0001, 0002, 0003, …"),
+    ("decimal", Some("00001, 00002, 00003, ..."), "00001, 00002, 00003, …"),
+    ("ordinal", None, "1st, 2nd, 3rd, …"),
+    ("cardinalText", None, "One, Two, Three, …"),
+    ("bullet", None, "•"),
+    ("none", None, ""),
 ];
 
 /// What follows a number, in the order of the Follow number with list.
@@ -117,6 +123,9 @@ pub struct LevelForm {
     pub bold: bool,
     pub italic: bool,
     pub legal: bool,
+    /// A Word 2010 custom number pattern (`w:format`), as read or as a padded number style sets
+    /// it; empty for none. Choosing another number style replaces it.
+    pub custom_format: String,
 }
 
 impl LevelForm {
@@ -141,13 +150,30 @@ impl LevelForm {
             bold: v.get("bold").and_then(Value::as_bool).unwrap_or(false),
             italic: v.get("italic").and_then(Value::as_bool).unwrap_or(false),
             legal: v.get("legal").and_then(Value::as_bool).unwrap_or(false),
+            custom_format: s("customFormat"),
         }
+    }
+
+    /// A number-style selection updates the format, its custom pattern and its number text.
+    fn select_format(&mut self, k: &str, custom: Option<&str>, i: usize) {
+        let custom = custom.unwrap_or_default();
+        if self.format == k && self.custom_format == custom {
+            return;
+        }
+        self.custom_format = custom.to_string();
+        if k == "bullet" {
+            self.text = "•".into();
+        } else if self.format == "bullet" || !self.text.contains('%') {
+            self.text = format!("%{}.", i + 1);
+        }
+        self.format = k.to_string();
     }
 
     /// The level as `list.define` takes it.
     pub fn params(&self, i: usize) -> Value {
         json!({
             "format": self.format,
+            "customFormat": if self.custom_format.is_empty() { Value::Null } else { json!(self.custom_format) },
             "text": self.text,
             "start": self.start,
             "restartAfter": if !self.restart { json!(0) } else if i > 0 && (self.restart_after as usize) < i { json!(self.restart_after) } else { Value::Null },
@@ -222,10 +248,12 @@ impl ListForm {
     /// The number level `k` shows with every level at its start value, as in the preview.
     pub fn sample(&self, k: usize) -> String {
         let Some(l) = self.levels.get(k) else { return String::new() };
-        match l.format.as_str() {
-            "none" => return String::new(),
-            "bullet" => return l.text.clone(),
-            _ => {}
+        if custom_pad_width(&l.custom_format).is_none() {
+            match l.format.as_str() {
+                "none" => return String::new(),
+                "bullet" => return l.text.clone(),
+                _ => {}
+            }
         }
         let mut out = String::new();
         let mut chars = l.text.chars().peekable();
@@ -237,7 +265,9 @@ impl ListForm {
                 let j = (d as usize).saturating_sub(1).min(LEVELS - 1);
                 let lv = self.levels.get(j);
                 let fmt = if l.legal && j != k { NumFormat::Decimal } else { lv.map(|x| NumFormat::from_ooxml(&x.format)).unwrap_or_default() };
-                out.push_str(&fmt.format(lv.map(|x| x.start).unwrap_or(1).max(1)));
+                // Legal numbering shows the levels above in plain digits, padding included.
+                let custom = lv.map(|x| x.custom_format.as_str()).filter(|c| !c.is_empty() && !(l.legal && j != k));
+                out.push_str(&custom_format_label(custom, fmt, lv.map(|x| x.start).unwrap_or(1).max(1)));
             } else {
                 out.push(c);
             }
@@ -371,21 +401,20 @@ fn number_format(ui: &mut Ui, l: &mut LevelForm, i: usize, styles: &[(String, St
     });
     let names: Vec<Label> = STYLES
         .iter()
-        .map(|(_, sample)| match *sample {
+        .map(|(_, _, sample)| match *sample {
             "" => word(tl!("None")),
             "•" => word(format!("• {}", tl!("Bullet"))),
             other => word(other),
         })
         .collect();
-    let current = STYLES.iter().position(|(k, _)| *k == l.format);
-    if let Some((k, _)) = pick(ui, "number-style", word(tl!("Number style for this level:")), &names, current, true).and_then(|at| STYLES.get(at)) {
-        // A new style puts this level's number in the text if it had none (a bullet its character).
-        if *k == "bullet" {
-            l.text = "•".into();
-        } else if l.format == "bullet" || !l.text.contains('%') {
-            l.text = format!("%{}.", i + 1);
-        }
-        l.format = k.to_string();
+    // A pattern no style writes (read from a file) shows as its fallback format's style.
+    let current = STYLES
+        .iter()
+        .position(|(k, c, _)| *k == l.format && c.unwrap_or_default() == l.custom_format)
+        .or_else(|| STYLES.iter().position(|(k, c, _)| *k == l.format && c.is_none()));
+    if let Some((k, c, _)) = pick(ui, "number-style", word(tl!("Number style for this level:")), &names, current, true).and_then(|at| STYLES.get(at))
+    {
+        l.select_format(k, *c, i);
     }
     let level_name = |n: usize| word(crate::i18n::fmt(tl!("Level {n}"), &[("n", &n.to_string())]));
     if i > 0 {
@@ -692,6 +721,53 @@ mod tests {
     /// handled its request, so the dialog is already open and a second `open` would stack another on it).
     fn opened(app: &WordApp, key: &str) -> craft::ui::dialog::DialogId {
         app.dialog_host.open_dialogs().into_iter().find(|d| d.key.as_deref() == Some(key)).map(|d| d.id).expect("the command opened the dialog")
+    }
+
+    #[test]
+    fn changing_number_style_back_does_not_restore_custom_format() {
+        let mut bullet = super::LevelForm::read(0, &json!({"format":"bullet", "text":"★"}));
+        bullet.select_format("bullet", None, 0);
+        assert_eq!(bullet.text, "★", "reselecting bullet preserves the chosen glyph");
+        let mut l = super::LevelForm::read(0, &json!({"format":"decimal", "text":"[%1]", "customFormat":"0001, 0002, 0003, ..."}));
+        assert_eq!(l.params(0)["customFormat"], "0001, 0002, 0003, ...");
+        l.start = 2;
+        assert_eq!(l.params(0)["customFormat"], "0001, 0002, 0003, ...", "unrelated edits keep the pattern");
+        l.select_format("decimal", Some("0001, 0002, 0003, ..."), 0);
+        assert_eq!(l.params(0)["customFormat"], "0001, 0002, 0003, ...", "same selection keeps the pattern");
+        l.select_format("decimal", None, 0);
+        assert!(l.params(0)["customFormat"].is_null(), "plain 1, 2, 3 drops the padding");
+        l.select_format("lowerLetter", None, 0);
+        assert!(l.params(0)["customFormat"].is_null());
+        l.select_format("decimal", None, 0);
+        assert!(l.params(0)["customFormat"].is_null(), "returning to the original format must not restore the pattern");
+    }
+
+    /// GEOAPP-1988: a new document gets `[0001]` patent paragraph numbering from Define New
+    /// Multilevel List's "0001, 0002, 0003, …" number style (the DOCX round-trip of the pattern
+    /// is `wordcraft-docx`'s `word_custom_number_formats_round_trip`).
+    #[test]
+    fn the_padded_number_style_defines_patent_paragraph_numbering() {
+        let mut h = harness(app());
+        h.state_mut().run("text.insert", json!({"text": "Claim"})).unwrap();
+        assert_eq!(h.state_mut().run("list.define", json!({})).unwrap(), json!({"pending": "defineList"}));
+        let id = opened(h.state(), "defineList");
+        h.run_steps(2);
+        let form = h.state_mut().dialog_host.get_mut_by_id::<FormHost<ListForm>>(id).expect("the form is hosted").form_mut();
+        let (k, c, _) = super::STYLES.iter().find(|(_, c, _)| *c == Some("0001, 0002, 0003, ...")).unwrap();
+        form.levels[0].select_format(k, *c, 0);
+        form.levels[0].text = "[%1]".into();
+        assert_eq!(form.sample(0), "[0001]", "the preview pads like the document");
+        confirm(&mut h, id);
+        let got = h.state_mut().session.run("list.get", &json!({})).unwrap();
+        assert_eq!(
+            (got["levels"][0]["format"].as_str(), got["levels"][0]["customFormat"].as_str()),
+            (Some("decimal"), Some("0001, 0002, 0003, ..."))
+        );
+        let n = &h.state().session.doc.numbering;
+        let num = n.nums.last().unwrap().id;
+        let mut c = wordcraft_doc::numbering::Counters::default();
+        assert_eq!(c.next_label(n, num, 0).unwrap().0, "[0001]");
+        assert_eq!(c.next_label(n, num, 0).unwrap().0, "[0002]");
     }
 
     /// #328: the ribbon opens Define New Multilevel List; OK defines the list and numbers the

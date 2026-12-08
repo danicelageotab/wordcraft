@@ -645,7 +645,7 @@ impl WordApp {
     /// the desktop app writes it, except an import-only Word 97–2003 file (#2445).
     pub(super) fn web_save_name(&self, id: &str) -> String {
         match id {
-            "file.exportPdf" => return format!("{}.pdf", self.title_stem()),
+            "file.exportPdf" | "file.printPdf" => return format!("{}.pdf", self.title_stem()),
             "file.exportPng" => return format!("{}.png", self.title_stem()),
             _ => {}
         }

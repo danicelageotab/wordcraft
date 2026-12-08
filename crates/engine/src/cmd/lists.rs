@@ -279,17 +279,17 @@ pub fn define_bullet(s: &mut Session, v: &Value) -> CmdResult {
 /// for the selection (preserving each paragraph's level).
 pub fn define_number(s: &mut Session, v: &Value) -> CmdResult {
     let format = match v.get("format") {
-        None => NumFormat::Decimal,
+        None => None,
         Some(f) => {
             let f = f.as_str().ok_or_else(|| CmdError::Params("format must be a string".into()))?;
-            NumFormat::from_ooxml(f)
+            Some(NumFormat::from_ooxml(f))
         }
     };
     let text = match v.get("text") {
-        None => "%1.".to_string(),
+        None => None,
         Some(t) => {
             let t = t.as_str().ok_or_else(|| CmdError::Params("text must be a string".into()))?;
-            t.chars().take(64).collect()
+            Some(t.chars().take(64).collect::<String>())
         }
     };
     let start = match v.get("start") {
@@ -346,8 +346,12 @@ pub fn define_number(s: &mut Session, v: &Value) -> CmdResult {
         _ => return Err(CmdError::Params("align must be left, center or right".into())),
     };
     let apply_level = |lv: &mut Level, set_start: bool| {
-        lv.format = format;
-        lv.text = text.clone();
+        if let Some(fmt) = format {
+            lv.format = fmt;
+        }
+        if let Some(t) = &text {
+            lv.text = t.clone();
+        }
         if set_start {
             lv.start = start.unwrap_or(1);
         } else if let Some(st) = start {
@@ -1021,6 +1025,14 @@ mod tests {
         assert_eq!(blv.chr.underline, Some(Underline::Single));
         assert_eq!(blv.chr.strike, Some(true));
         assert_eq!(blv.chr.color, TextColor::parse("0000FF"));
+
+        // Partial in-place updates omit format/text and preserve the existing numbering style.
+        s.run("para.defineNumber", &json!({"color": "008000"})).unwrap();
+        assert_eq!(labels(&mut s), ["I)", "II)"]);
+        let lv_after = s.doc.numbering.level(num, 0).unwrap();
+        assert_eq!(lv_after.format, NumFormat::UpperRoman);
+        assert_eq!(lv_after.text, "%1)");
+        assert_eq!(lv_after.chr.color, TextColor::parse("008000"));
 
         // Invalid params fail cleanly without modifying the document.
         let before = s.doc.clone();

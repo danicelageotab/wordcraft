@@ -1087,7 +1087,7 @@ impl DocLayout {
         let p = self.pages.get(page)?;
         let pad = 2.0f32;
         let pt = Point::new(x, y);
-        for it in &p.items {
+        for it in story_items(p, story) {
             let Placed::Lines { story: item_story, path, para, l0, l1, x: ox, y: oy, turn } = it else {
                 continue;
             };
@@ -1128,7 +1128,7 @@ impl DocLayout {
         let want = Some(wordcraft_doc::props::NumRef { num, level });
         let mut out = Vec::new();
         for (pi, page) in self.pages.iter().enumerate() {
-            for it in &page.items {
+            for it in story_items(page, story) {
                 let Placed::Lines { story: item_story, para, l0, l1, x, y, turn, .. } = it else {
                     continue;
                 };

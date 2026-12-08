@@ -21493,6 +21493,25 @@ fn list_label_hit_testing_and_selection_rects() {
 }
 
 #[test]
+fn list_label_hit_testing_and_selection_rects_in_header() {
+    crate::test_fonts();
+    let mut d = Document::from_text("Body");
+    let num = Arc::make_mut(&mut d.numbering).try_add_list(wordcraft_doc::ListKind::Numbered).unwrap();
+    let mut hp = wordcraft_doc::Paragraph::with_text("Header item", Default::default());
+    hp.props.numbering = Some(wordcraft_doc::props::NumRef { num, level: 0 });
+    let hid = d.add_part(wordcraft_doc::PartKind::Header, vec![wordcraft_doc::para_block(hp)]);
+    d.last_section.headers.default = Some(hid);
+    let hstory = StoryRef::Part(hid);
+    let mut c = LayoutCache::new();
+    let l = layout(&d, &mut c, &LayoutOptions::default());
+    let rects = l.list_label_rects(hstory, num, 0);
+    assert_eq!(rects.len(), 1, "header numbered item yields a label rect");
+    let (p0, r0) = rects[0];
+    let hit = l.list_label_at(p0, r0.x + r0.w / 2.0, r0.y + r0.h / 2.0, hstory).expect("hit header list label");
+    assert_eq!(hit, crate::ListLabelHit { story: hstory, path: Path::top(0), num, level: 0 });
+}
+
+#[test]
 fn list_label_renders_bold_color_underline_and_strike() {
     crate::test_fonts();
     use wordcraft_doc::props::{TextColor, Underline};

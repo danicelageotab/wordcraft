@@ -366,6 +366,8 @@ pub(crate) fn handle_secondary_selection(app: &mut WordApp, body: &PageBody<'_>,
     }
     let click_story = pointer_story(app, layout, page, x, y, app.session.sel.focus.story);
     if let Some(hit) = layout.list_label_at(page, x, y, click_story) {
+        app.canvas.context_issue = None;
+        app.canvas.context_synonyms = None;
         let at = wordcraft_doc::Pos { story: hit.story, path: hit.path, off: 0 };
         let pj = serde_json::to_value(&at).unwrap_or_default();
         let _ = app.run("select.listLabel", json!({"pos": pj, "num": hit.num, "level": hit.level}));
@@ -453,6 +455,7 @@ fn handle_primary_press(
     {
         app.canvas.column_drag = None;
         app.canvas.dragging = false;
+        app.canvas.mini_dismissed = None;
         let at = wordcraft_doc::Pos { story: hit.story, path: hit.path, off: 0 };
         let pj = serde_json::to_value(&at).unwrap_or_default();
         let _ = app.run("select.listLabel", json!({"pos": pj, "num": hit.num, "level": hit.level}));

@@ -356,6 +356,24 @@ fn the_tab_strip_buttons_have_names() {
     assert!(h.query(By::new().role(egui::accesskit::Role::MenuItem).label(tl!("View"))).is_some(), "the » menu lists the tabs left out");
 }
 
+/// GEOAPP-1999: the strip's own button collapses the ribbon to its tabs, giving the group row's room to the page, and
+/// the same button (now Show the Ribbon) brings it back, so no shortcut or double click has to be known.
+#[test]
+fn the_strip_button_collapses_and_shows_the_ribbon() {
+    use egui::accesskit::Role;
+    let app = WordApp::new(Session::new(wordcraft_doc::Document::from_text("Text")), crate::Services::default());
+    let mut h = app_harness(app, vec2(1440.0, 900.0));
+    let groups = |h: &Harness| h.query(By::new().role(Role::Group).label(tl!("Clipboard"))).is_some();
+    let tabs = |h: &Harness| h.query(By::new().role(Role::Tab).label(tl!("Insert"))).is_some();
+    assert!(groups(&h) && tabs(&h), "the ribbon shows its groups under the tabs");
+    click_button(&mut h, tl!("Collapse the Ribbon"));
+    assert!(h.state().ui.ribbon_collapsed, "the button collapses the ribbon");
+    assert!(!groups(&h) && tabs(&h), "collapsed, the groups go and the tabs stay");
+    click_button(&mut h, tl!("Show the Ribbon"));
+    assert!(!h.state().ui.ribbon_collapsed, "the same button shows the ribbon again");
+    assert!(groups(&h), "with its groups");
+}
+
 /// Each contextual tab shows on the tab strip while its object is selected and leaves with the
 /// selection.
 #[test]

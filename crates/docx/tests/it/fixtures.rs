@@ -2435,6 +2435,66 @@ fn move_revisions_round_trip() {
     check(&wordcraft_docx::read(&out).unwrap());
 }
 
+/// GEOAPP-1814: markerless tracked moves (`w:moveFrom`/`w:moveTo` without `w:move*RangeStart/End`)
+/// in headers and DrawingML text boxes round-trip as paired moves with distinct per-story move
+/// names rather than falling back to `w:del`/`w:ins` or bleeding across stories.
+#[test]
+fn markerless_moves_in_header_and_textbox_round_trip() {
+    let header = format!(
+        r#"<w:hdr {W_NS}><w:p><w:moveFrom w:id="10" w:author="Ana" w:date="2026-10-03T00:00:00Z"><w:r><w:t>Header moved</w:t></w:r></w:moveFrom><w:r><w:t xml:space="preserve"> middle </w:t></w:r><w:moveTo w:id="11" w:author="Ana" w:date="2026-10-03T00:00:00Z"><w:r><w:t>Header moved</w:t></w:r></w:moveTo></w:p></w:hdr>"#
+    );
+    let txbx = r#"<w:drawing><wp:inline><wp:extent cx="1828800" cy="914400"/><wp:docPr id="1" name="Box"/><a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wps:wsp><wps:cNvSpPr txBox="1"/><wps:spPr><a:prstGeom prst="rect"/></wps:spPr><wps:txbx><w:txbxContent><w:p><w:moveFrom w:id="20" w:author="Ana" w:date="2026-10-03T00:00:00Z"><w:r><w:t>Box moved</w:t></w:r></w:moveFrom><w:r><w:t xml:space="preserve"> </w:t></w:r><w:moveTo w:id="21" w:author="Ana" w:date="2026-10-03T00:00:00Z"><w:r><w:t>Box moved</w:t></w:r></w:moveTo></w:p></w:txbxContent></wps:txbx><wps:bodyPr/></wps:wsp></a:graphicData></a:graphic></wp:inline></w:drawing>"#;
+    let body = format!(
+        r#"<w:p><w:moveFrom w:id="1" w:author="Ana" w:date="2026-10-03T00:00:00Z"><w:r><w:t>Body moved</w:t></w:r></w:moveFrom><w:r><w:t xml:space="preserve"> stays </w:t></w:r><w:moveTo w:id="2" w:author="Ana" w:date="2026-10-03T00:00:00Z"><w:r><w:t>Body moved</w:t></w:r></w:moveTo></w:p><w:p><w:r>{txbx}</w:r></w:p><w:sectPr><w:headerReference w:type="default" r:id="rIdH"/></w:sectPr>"#
+    );
+    let bytes = docx(&body, &[("rIdH", "header", "header1.xml")], &[("word/header1.xml", &header)]);
+
+    let d = wordcraft_docx::read(&bytes).unwrap();
+    let out = wordcraft_docx::write(&d).unwrap();
+    let parts = unzip(&out);
+
+    let hdr_xml = text(&parts, "word/header1.xml");
+    let hdr_from = attr_values(&hdr_xml, "w:moveFromRangeStart", "w:name");
+    let hdr_to = attr_values(&hdr_xml, "w:moveToRangeStart", "w:name");
+    assert_eq!(hdr_from.len(), 1, "header should emit one paired move: {hdr_xml}");
+    assert_eq!(hdr_from, hdr_to, "header moveFrom/moveTo names must match: {hdr_xml}");
+    assert_eq!(attr_values(&hdr_xml, "w:moveFromRangeStart", "w:id"), attr_values(&hdr_xml, "w:moveFromRangeEnd", "w:id"));
+    assert_eq!(attr_values(&hdr_xml, "w:moveToRangeStart", "w:id"), attr_values(&hdr_xml, "w:moveToRangeEnd", "w:id"));
+    assert!(hdr_xml.contains("<w:moveFrom ") && hdr_xml.contains("<w:moveTo "), "{hdr_xml}");
+    assert!(!hdr_xml.contains("<w:del ") && !hdr_xml.contains("<w:ins "), "header move fell back to del/ins: {hdr_xml}");
+
+    let doc_xml = text(&parts, "word/document.xml");
+    let doc_from = attr_values(&doc_xml, "w:moveFromRangeStart", "w:name");
+    let doc_to = attr_values(&doc_xml, "w:moveToRangeStart", "w:name");
+    assert_eq!(doc_from, doc_to, "body/textbox move names must match: {doc_xml}");
+    // Body emits one move, and the text box emits its own move in both mc:Choice and mc:Fallback.
+    assert_eq!(doc_from.len(), 3, "expected body + Choice/Fallback textbox moves: {doc_xml}");
+    assert_ne!(doc_from[0], doc_from[1], "body and textbox move names must be distinct: {doc_xml}");
+    assert_eq!(doc_from[1], doc_from[2], "mc:Choice and mc:Fallback should share the textbox move name: {doc_xml}");
+    assert!(!doc_from.contains(&hdr_from[0]), "header move name must not collide with document.xml: {doc_from:?} vs {hdr_from:?}");
+    assert!(!doc_xml.contains("<w:del ") && !doc_xml.contains("<w:ins "), "document move fell back to del/ins: {doc_xml}");
+
+    let txbx_start = doc_xml.find("<w:txbxContent>").expect("txbxContent start");
+    let txbx_end = doc_xml[txbx_start..].find("</w:txbxContent>").expect("txbxContent end") + txbx_start;
+    let txbx_xml = &doc_xml[txbx_start..txbx_end];
+    assert_eq!(attr_values(txbx_xml, "w:moveFromRangeStart", "w:name").len(), 1, "{txbx_xml}");
+    assert_eq!(attr_values(txbx_xml, "w:moveFromRangeStart", "w:name"), attr_values(txbx_xml, "w:moveToRangeStart", "w:name"));
+    assert_eq!(attr_values(txbx_xml, "w:moveFromRangeStart", "w:id"), attr_values(txbx_xml, "w:moveFromRangeEnd", "w:id"));
+    assert_eq!(attr_values(txbx_xml, "w:moveToRangeStart", "w:id"), attr_values(txbx_xml, "w:moveToRangeEnd", "w:id"));
+
+    // Reopen and verify all 3 moves remain paired Delete + Insert revisions with distinct names.
+    let reopened = wordcraft_docx::read(&out).unwrap();
+    let mut paired_names: Vec<&str> = reopened.revisions.iter().filter_map(|r| r.move_name.as_deref()).collect();
+    paired_names.sort_unstable();
+    paired_names.dedup();
+    assert_eq!(paired_names.len(), 3, "expected 3 distinct move names on reopen: {:?}", reopened.revisions);
+    for name in paired_names {
+        let has_del = reopened.revisions.iter().any(|r| r.move_name.as_deref() == Some(name) && r.kind == RevisionKind::Delete);
+        let has_ins = reopened.revisions.iter().any(|r| r.move_name.as_deref() == Some(name) && r.kind == RevisionKind::Insert);
+        assert!(has_del && has_ins, "move {name} lost a half on reopen: {:?}", reopened.revisions);
+    }
+}
+
 /// A document's own footnote separators and continuation notice are kept (ECMA-376 §17.11), and
 /// written back as Word numbers them: -1, 0 and 1, the notes after them.
 #[test]

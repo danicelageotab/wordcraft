@@ -78,7 +78,6 @@ impl Session {
             merge,
             math,
             password,
-            #[cfg(not(target_arch = "wasm32"))]
             recovery_slot,
             also_selected,
             column,
@@ -171,9 +170,7 @@ impl Session {
             read_aloud: Default::default(),
             windows: Default::default(),
             password,
-            #[cfg(not(target_arch = "wasm32"))]
             recovery: None,
-            #[cfg(not(target_arch = "wasm32"))]
             recovery_slot,
             column,
             column_mode,

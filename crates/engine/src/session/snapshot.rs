@@ -37,10 +37,7 @@ impl Session {
         self.view.outline.collapsed.clear();
         self.view.follow_prefs(&self.prefs);
         // A copy the replaced document kept stays in the recovery list.
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            self.recovery_slot = Default::default();
-        }
+        self.recovery_slot = Default::default();
         self.reset_history();
         self.clear_versions();
         self.touch();
@@ -167,10 +164,8 @@ impl Session {
             math_normal_text: _,
             // The save password, like the file path: not an edit to the document.
             password: _,
-            #[cfg(not(target_arch = "wasm32"))]
-                recovery: _,
-            #[cfg(not(target_arch = "wasm32"))]
-                recovery_slot: _,
+            recovery: _,
+            recovery_slot: _,
             also_selected: _,
             member: _,
             // Column selection and a widened selection's ends, like `sel`'s shape: valid only while

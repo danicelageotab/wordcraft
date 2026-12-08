@@ -51,6 +51,7 @@ pub fn start() {
         {
             create.instance_descriptor.backends = eframe::wgpu::Backends::GL;
         }
+        let canvas_el: web_sys::Element = canvas.clone().into();
         let result = eframe::WebRunner::new()
             .start(
                 canvas,
@@ -77,6 +78,9 @@ pub fn start() {
                     let browser_focused = Rc::new(Cell::new(false));
                     if let Err(e) = listen_for_paste(web_paste.clone(), browser_focused.clone()) {
                         log::error!("browser paste listener is unavailable: {e}");
+                    }
+                    if let Err(e) = listen_for_shortcuts(canvas_el, browser_focused.clone()) {
+                        log::error!("browser shortcut listener is unavailable: {e}");
                     }
 
                     // The browser's locale picks the new document's paper, the units and the
@@ -369,6 +373,41 @@ fn listen_for_paste(paste: WebPaste, focused: Rc<Cell<bool>>) -> Result<(), Stri
     document.add_event_listener_with_callback("paste", on_paste.as_ref().unchecked_ref()).map_err(|e| format!("{e:?}"))?;
     // The listener lives as long as the page.
     on_paste.forget();
+    Ok(())
+}
+
+/// Prevents the browser's own Find bar and History shortcuts while WordCraft has focus so
+/// `Ctrl+F` / `Cmd+F`, `Ctrl+G` / `Cmd+G`, `F3`, and `Ctrl+H` reach eframe and WordCraft instead
+/// of opening Chrome's Find in page or History. Registered in capture phase on `document` because
+/// eframe stops propagation on the canvas and its hidden text input.
+fn listen_for_shortcuts(canvas_el: web_sys::Element, focused: Rc<Cell<bool>>) -> Result<(), String> {
+    let document = web_sys::window().and_then(|w| w.document()).ok_or("no document")?;
+    let doc = document.clone();
+    let on_keydown = wasm_bindgen::closure::Closure::<dyn FnMut(web_sys::KeyboardEvent)>::new(move |e: web_sys::KeyboardEvent| {
+        if e.default_prevented() {
+            return;
+        }
+        if !focused.get() && doc.active_element().as_ref() != Some(&canvas_el) {
+            return;
+        }
+        let key = e.key();
+        let code = e.code();
+        let ev = crate::shortcuts::BrowserKey {
+            key: &key,
+            code: &code,
+            ctrl: e.ctrl_key(),
+            meta: e.meta_key(),
+            alt: e.alt_key(),
+            shift: e.shift_key(),
+            composing: e.is_composing(),
+        };
+        if crate::shortcuts::should_prevent_browser_default(ev) {
+            e.prevent_default();
+        }
+    });
+    document.add_event_listener_with_callback_and_bool("keydown", on_keydown.as_ref().unchecked_ref(), true).map_err(|e| format!("{e:?}"))?;
+    // The listener lives as long as the page.
+    on_keydown.forget();
     Ok(())
 }
 

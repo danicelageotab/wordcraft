@@ -91,6 +91,7 @@ impl WordApp {
             let _ = self.session.close_document(placeholder);
             self.parked.remove(&placeholder);
         }
+        self.recent_reopened.retain(|doc_id| self.session.is_open(*doc_id));
     }
 
     /// The active document is `to` and no longer `from`: `from`'s own state is put aside (or

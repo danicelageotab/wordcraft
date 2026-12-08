@@ -23,6 +23,7 @@ use wordcraft_ui_egui::prefs::Prefs;
 use wordcraft_ui_egui::{Services, WordApp};
 
 mod font_store;
+mod recent_store;
 const CANVAS_ID: &str = "wordcraft_canvas";
 const LOADING_ID: &str = "wordcraft_loading";
 
@@ -62,7 +63,6 @@ pub fn start() {
                     let ctx = cc.egui_ctx.clone();
                     // Fonts the user added on an earlier visit (#582); the app notices them arrive.
                     font_store::load_all(ctx.clone());
-
                     // The clipboard: the browser's `paste` event (and async clipboard reads for
                     // menu/button Paste) feeds `late_offers`. Our own frame counter advances in
                     // `raw_input_hook` right after `frame_input` (so Frame N's deferred `run_fired`
@@ -125,6 +125,7 @@ pub fn start() {
                     session.system_region = region;
                     let messages = Rc::new(RefCell::new(Vec::new()));
                     let mut services = services(&host, ctx.clone(), dirty, messages.clone(), intake, web_paste.clone());
+                    recent_store::connect(&mut services, ctx.clone());
                     if let Some(bridge) = &app_bridge {
                         bridge.connect(&mut services, sender.clone());
                     }

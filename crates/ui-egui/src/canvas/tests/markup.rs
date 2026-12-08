@@ -1102,6 +1102,38 @@ fn the_review_rows_need_a_shown_change() {
     assert_menu(&h, &rows, false);
 }
 
+/// GEOAPP-2001: when a run has both an insertion and a formatting change and Insertions and
+/// Deletions is hidden in Show Markup, both right-click and keyboard context menus offer
+/// Accept/Reject Formatting rather than Insertion.
+#[test]
+fn context_menu_at_caret_respects_show_markup_filter() {
+    use egui_kittest::kittest::{NodeT, Queryable};
+    let mut a = WordApp::new(wordcraft_engine::Session::new(wordcraft_doc::Document::from_text("Alpha Beta")), Default::default());
+    a.run("review.trackChanges", json!({"value": true})).unwrap();
+    a.run("caret.set", json!({"pos": {"block": 0, "off": 6}})).unwrap();
+    a.run("text.insert", json!({"text": "New "})).unwrap();
+    a.session.author = "Bo".into();
+    a.run("select.range", json!({"anchor": {"block": 0, "off": 6}, "focus": {"block": 0, "off": 9}})).unwrap();
+    a.run("format.bold", json!({"value": true})).unwrap();
+    let props = a.session.doc.body[0].as_para().unwrap().props_of_char(7);
+    assert!(props.ins.is_some() && props.fmt_change.is_some(), "run has both insertion and formatting change: {props:?}");
+    a.run("review.showMarkup", json!({"insertionsDeletions": false, "formatting": true})).unwrap();
+    a.run("caret.set", json!({"pos": {"block": 0, "off": 0}})).unwrap();
+    let mut h = window(a);
+    let at = char_point(&mut h, 7, 0.5);
+    right_click(&mut h, at);
+    assert_menu(&h, &["Accept Formatting Change", "Reject Formatting Change"], true);
+    assert_menu(&h, &["Accept Insertion", "Reject Insertion"], false);
+    h.event(egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() });
+    steps(&mut h, 2);
+    h.state_mut().run("caret.set", json!({"pos": {"block": 0, "off": 7}})).unwrap();
+    h.state_mut().run("ui.contextMenu", json!({})).unwrap();
+    steps(&mut h, 3);
+    let has_item = |label: &str| h.query_all_by_label_contains(label).any(|n| n.accesskit_node().role() == egui::accesskit::Role::MenuItem);
+    assert!(has_item("Accept Formatting Change") && has_item("Reject Formatting Change"), "keyboard menu offers Formatting change");
+    assert!(!has_item("Accept Insertion") && !has_item("Reject Insertion"), "keyboard menu hides filtered Insertion");
+}
+
 // ---------------------------------------------------------------------------------------
 // Tracked change tips
 // ---------------------------------------------------------------------------------------

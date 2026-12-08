@@ -540,7 +540,7 @@ fn change_bars(doc: &Document, page: &Page, items: &[Placed], m: &MarkupOptions,
         let para = doc.para(*story, path);
         let mark_rev = para.is_some_and(|p| (text && (p.mark.ins.is_some() || p.mark.del.is_some())) || (fmt && p.mark.fmt_change.is_some()));
         // A paragraph whose own formatting changed is marked on every line.
-        let para_fmt = fmt && para.is_some_and(|p| p.props.fmt_change.is_some());
+        let para_fmt = fmt && para.is_some_and(|p| p.props.fmt_change.is_some() || p.props.num_change.is_some());
         for li in *l0..*l1 {
             let Some(line) = pl.lines.get(li) else { continue };
             let changed = para_fmt
@@ -655,7 +655,12 @@ fn item_in(ctx: &DisplayCtx<'_, '_>, it: &Placed, outer: Spin, out: &mut Vec<Dra
             );
             spun(*spin, *rect, items, out)
         }
-        Placed::Graphic { rect, graphic, spin, .. } => spun(*spin, *rect, graphic_draws(doc, graphic, *rect, alpha), out),
+        Placed::Graphic { rect, graphic, spin, .. } => {
+            if graphic.kind == wordcraft_doc::graphic::GraphicKind::Ink && (opts.hide_ink || !opts.revisions.ink) {
+                return;
+            }
+            spun(*spin, *rect, graphic_draws(doc, graphic, *rect, alpha), out)
+        }
         Placed::Clip { rect, spin, items } => {
             let mut inner = Vec::new();
             for it in items {

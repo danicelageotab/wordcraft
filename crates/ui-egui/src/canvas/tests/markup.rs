@@ -816,6 +816,16 @@ fn table_target() -> (H, Pos2) {
     (h, at)
 }
 
+/// A paragraph after an earlier numbered list and intervening text, restarted as a new list.
+fn numbered_list_target() -> (H, Pos2) {
+    let mut a = WordApp::new(wordcraft_engine::Session::new(wordcraft_doc::Document::new()), Default::default());
+    a.run("text.insert", json!({"text": "1. Claim one\n\nIntervening text\nClaim two", "paragraphs": true})).unwrap();
+    a.run("para.numbering", json!({})).unwrap();
+    let mut h = window(a);
+    let at = caret_point(&mut h, &Pos::body(2, 3));
+    (h, at)
+}
+
 /// A picture in a table cell, and where to right-click it.
 fn cell_picture_target() -> (H, Pos2, Pos) {
     let mut h = table_window();
@@ -897,6 +907,13 @@ fn the_context_menu_rows_follow_the_target() {
             before: nothing,
             present: &["Delete", "Distribute Rows", "Distribute Columns", "AutoFit", "Insert Caption…", "Table Properties…"],
             absent: &["Split Cells", "Merge Cells"],
+        },
+        Target {
+            name: "numbered list after intervening text",
+            make: numbered_list_target,
+            before: nothing,
+            present: &["Continue Numbering", "Restart at 1", "Set Numbering Value…"],
+            absent: &["Update Field", "Wrap Text"],
         },
     ];
     for t in targets {

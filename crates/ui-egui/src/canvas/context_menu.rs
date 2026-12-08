@@ -203,6 +203,16 @@ fn rows(app: &mut WordApp, ui: &mut Ui) {
     item(ui, "Paragraph…", "ui.dialog", json!({"name": "paragraph"}));
     item(ui, "Link…", "ui.dialog", json!({"name": "link"}));
     item(ui, "New Comment", "review.newComment", json!({}));
+    if let Some(info) = wordcraft_engine::cmd::para::caret_list_number_info(&app.session) {
+        rule(ui);
+        if info.can_continue {
+            item(ui, "Continue Numbering", "para.continueNumbering", json!({}));
+        }
+        if info.in_numbered_list {
+            item(ui, "Restart at 1", "para.restartNumbering", json!({}));
+        }
+        item(ui, "Set Numbering Value…", "para.setNumberingValue", json!({}));
+    }
     if !wordcraft_engine::cmd::fields::selected(&app.session).is_empty() {
         rule(ui);
         item(ui, "Update Field", "references.updateFields", json!({}));

@@ -146,36 +146,49 @@ fn list_autoformat(s: &mut Session) -> Result<bool, CmdError> {
         return Ok(false);
     }
     let Some(prefix) = para.text.get(..f.off) else { return Ok(false) };
-    let kind = match prefix {
-        "* " => ListKind::Bullet,
-        "- " => ListKind::BulletChar('-'),
+    let static_kind = match prefix {
+        "* " => Some(ListKind::Bullet),
+        "- " => Some(ListKind::BulletChar('-')),
         // Arrow bullets (Word draws these from a symbol font; we use the Unicode arrows).
-        "> " => ListKind::BulletChar('\u{27A2}'),
-        "-> " => ListKind::BulletChar('\u{2794}'),
-        "=> " => ListKind::BulletChar('\u{21E8}'),
-        "1. " => ListKind::Numbered,
-        "1) " => ListKind::NumberedParen,
-        "a. " => ListKind::LowerLetterDot,
-        "a) " => ListKind::LowerLetter,
-        "A. " => ListKind::UpperLetter,
-        "i. " => ListKind::LowerRoman,
-        "I. " => ListKind::Outline,
-        _ => return Ok(false),
+        "> " => Some(ListKind::BulletChar('\u{27A2}')),
+        "-> " => Some(ListKind::BulletChar('\u{2794}')),
+        "=> " => Some(ListKind::BulletChar('\u{21E8}')),
+        "1. " => Some(ListKind::Numbered),
+        "1) " => Some(ListKind::NumberedParen),
+        "a. " => Some(ListKind::LowerLetterDot),
+        "a) " => Some(ListKind::LowerLetter),
+        "A. " => Some(ListKind::UpperLetter),
+        "i. " => Some(ListKind::LowerRoman),
+        "I. " => Some(ListKind::Outline),
+        _ => None,
     };
     let ac = &s.prefs.autocorrect;
-    if !(if kind.is_bullet() { ac.bullets } else { ac.numbering }) {
-        return Ok(false);
-    }
-    // Bullets join an existing bullet list; typing "1. " always starts numbering again at 1,
-    // as in Word.
-    let found = if kind.is_bullet() { s.doc.numbering.find_kind(kind) } else { None };
-    let num = match found {
-        Some(n) => n,
-        None => Arc::make_mut(&mut s.doc.numbering).try_add_list(kind)?,
+    let target = if let Some(kind) = static_kind {
+        if !(if kind.is_bullet() { ac.bullets } else { ac.numbering }) {
+            return Ok(false);
+        }
+        // Bullets join an existing bullet list; typing "1. " always starts numbering again at 1,
+        // as in Word.
+        let found = if kind.is_bullet() { s.doc.numbering.find_kind(kind) } else { None };
+        let num = match found {
+            Some(n) => n,
+            None => Arc::make_mut(&mut s.doc.numbering).try_add_list(kind)?,
+        };
+        NumRef { num, level: 0 }
+    } else {
+        if !ac.numbering {
+            return Ok(false);
+        }
+        let Some(typed_label) = prefix.strip_suffix(' ') else { return Ok(false) };
+        let Some(cont) = crate::cmd::para::continue_list_from_typed_label(&s.doc, f.story, &f.path, para.props.style.as_deref(), typed_label) else {
+            return Ok(false);
+        };
+        cont
     };
     let para = s.doc.para_mut(f.story, &f.path)?;
     para.delete(0, f.off)?;
-    para.props.numbering = Some(NumRef { num, level: 0 });
+    para.props.numbering = Some(target);
+    crate::cmd::para::drop_direct_indents(&mut para.props);
     // A heading stays a heading (Word: "1. " in a Heading 1 gives a numbered Heading 1).
     if para.props.style.as_deref().is_none_or(|st| st == "Normal") {
         para.props.style = Some("ListParagraph".into());

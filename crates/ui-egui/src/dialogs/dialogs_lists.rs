@@ -711,16 +711,14 @@ impl WordForm for SetNumberingValueForm {
             Radio::new("continue".to_string()).label(word(tl!("Continue from previous list"))).enabled(self.can_continue).show(ui);
         });
         let now_continue = mode == "continue" && self.can_continue;
-        if now_continue != self.continue_prev {
-            self.continue_prev = now_continue;
-            if self.continue_prev
-                && !self.advance
-                && let Some(next) = self.next_previous_value
-            {
-                self.value = next.max(1);
-            }
-        }
+        self.continue_prev = now_continue;
         toggle(ui, word(tl!("Advance value (skip numbers)")), &mut self.advance, self.continue_prev);
+        if self.continue_prev
+            && !self.advance
+            && let Some(next) = self.next_previous_value
+        {
+            self.value = next.max(1);
+        }
         let editable = !self.continue_prev || self.advance;
         let label = word(tl!("Set value to:"));
         let events = Field::new(label.clone())
@@ -987,14 +985,34 @@ mod tests {
     #[test]
     fn set_numbering_value_dialog_continues_or_sets_value() {
         let mut h = harness(app());
-        let _ = h.state_mut().run("text.insert", json!({"text": "1. Claim one\n\nIntervening\nClaim two", "paragraphs": true}));
+        h.state_mut().run("para.numbering", json!({})).unwrap();
+        h.state_mut().run("text.insert", json!({"text": "Claim one"})).unwrap();
+        h.state_mut().run("text.newParagraph", json!({})).unwrap();
+        h.state_mut().run("text.newParagraph", json!({})).unwrap();
+        h.state_mut().run("text.insert", json!({"text": "Intervening"})).unwrap();
+        h.state_mut().run("text.newParagraph", json!({})).unwrap();
+        h.state_mut().run("text.insert", json!({"text": "Claim two"})).unwrap();
         // Calling para.setNumberingValue with no settings opens the dialog, defaulting to Continue.
         assert_eq!(h.state_mut().run("para.setNumberingValue", json!({})).unwrap(), json!({"pending": "setNumberingValue"}));
         let id = opened(h.state(), "setNumberingValue");
+        h.run_steps(2);
         confirm(&mut h, id);
         let num0 = h.state().session.doc.para_at(&wordcraft_doc::Pos::body(0, 0)).and_then(|p| p.props.numbering).map(|n| n.num);
         let num2 = h.state().session.doc.para_at(&wordcraft_doc::Pos::body(2, 0)).and_then(|p| p.props.numbering).map(|n| n.num);
         assert!(num0.is_some());
         assert_eq!(num0, num2, "confirming Continue from previous list joins the previous list");
+        // Reopening on the now-continued item allows setting an explicit value (e.g., 10).
+        assert_eq!(h.state_mut().run("para.setNumberingValue", json!({})).unwrap(), json!({"pending": "setNumberingValue"}));
+        let id = opened(h.state(), "setNumberingValue");
+        h.run_steps(2);
+        {
+            let form = h.state_mut().dialog_host.get_mut_by_id::<FormHost<super::SetNumberingValueForm>>(id).expect("form is hosted").form_mut();
+            assert!(!form.continue_prev);
+            assert_eq!(form.value, 2);
+            form.value = 10;
+        }
+        confirm(&mut h, id);
+        let info = wordcraft_engine::cmd::para::caret_list_number_info(&h.state().session).unwrap();
+        assert_eq!(info.current_value, 10, "confirming explicit value updates the list number");
     }
 }

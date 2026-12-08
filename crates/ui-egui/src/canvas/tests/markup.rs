@@ -819,7 +819,13 @@ fn table_target() -> (H, Pos2) {
 /// A paragraph after an earlier numbered list and intervening text, restarted as a new list.
 fn numbered_list_target() -> (H, Pos2) {
     let mut a = WordApp::new(wordcraft_engine::Session::new(wordcraft_doc::Document::new()), Default::default());
-    a.run("text.insert", json!({"text": "1. Claim one\n\nIntervening text\nClaim two", "paragraphs": true})).unwrap();
+    a.run("para.numbering", json!({})).unwrap();
+    a.run("text.insert", json!({"text": "Claim one"})).unwrap();
+    a.run("text.newParagraph", json!({})).unwrap();
+    a.run("text.newParagraph", json!({})).unwrap();
+    a.run("text.insert", json!({"text": "Intervening text"})).unwrap();
+    a.run("text.newParagraph", json!({})).unwrap();
+    a.run("text.insert", json!({"text": "Claim two"})).unwrap();
     a.run("para.numbering", json!({})).unwrap();
     let mut h = window(a);
     let at = caret_point(&mut h, &Pos::body(2, 3));

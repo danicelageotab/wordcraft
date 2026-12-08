@@ -5019,6 +5019,31 @@ fn continuous_numbered_list_with_intervening_text_via_typing() {
     typ(&mut c, "\n\nIntervening text\nClaim 2. Second widget");
     assert_eq!(labels(&mut c), [Some("Claim 1.".into()), None, Some("Claim 2.".into())]);
     assert_eq!(num_of(&c, 0), num_of(&c, 2));
+
+    // Typing "I. " after "A. .. H." continues the uppercase letter list (next: "J.") rather than
+    // starting a separate Outline Roman list, and "i) " after "a) .. h)" continues lowercase letters.
+    let mut upper = typed("A. 1\nB\nC\nD\nE\nF\nG\nH\n\nIntervening\nI. Ninth");
+    assert_eq!(labels(&mut upper)[0], Some("A.".into()));
+    assert_eq!(labels(&mut upper)[7], Some("H.".into()));
+    assert_eq!(labels(&mut upper)[9], Some("I.".into()));
+    assert_eq!(num_of(&upper, 0), num_of(&upper, 9), "I. continues A..H letter list");
+    typ(&mut upper, "\nTenth");
+    assert_eq!(labels(&mut upper)[10], Some("J.".into()));
+
+    let mut lower = typed("a) 1\nb\nc\nd\ne\nf\ng\nh\n\nIntervening\ni) Ninth");
+    assert_eq!(labels(&mut lower)[9], Some("i)".into()));
+    assert_eq!(num_of(&lower, 0), num_of(&lower, 9), "i) continues a..h letter list");
+    typ(&mut lower, "\nTenth");
+    assert_eq!(labels(&mut lower)[10], Some("j)".into()));
+
+    // Multilevel list: after level 2 ("i.") and intervening text, typing level 1 ("b. ") continues level 1.
+    let mut multi = typed("1. Top\n\tSub A\n\tSub i\n\n\n\nIntervening\nb. Sub B");
+    assert_eq!(labels(&mut multi)[0], Some("1.".into()));
+    assert_eq!(labels(&mut multi)[1], Some("a.".into()));
+    assert_eq!(labels(&mut multi)[2], Some("i.".into()));
+    assert_eq!(labels(&mut multi).last().cloned().flatten(), Some("b.".into()));
+    let last_idx = labels(&mut multi).len() - 1;
+    assert_eq!(num_of(&multi, 0), num_of(&multi, last_idx));
 }
 
 #[test]
@@ -5104,6 +5129,12 @@ fn restart_and_set_numbering_value_with_intervening_text() {
     let mut adv = typed("1. Claim one\n\nBody\nClaim five");
     run(&mut adv, "para.setNumberingValue", json!({"continue": true, "value": 5}));
     assert_eq!(labels(&mut adv), [Some("1.".into()), None, Some("5.".into())]);
+
+    // Advancing on a plain paragraph inserted before later items of the same list renumbers those later items too.
+    let mut mid = typed("1. Claim one\n\nInserted\n2. Later claim");
+    mid.sel = crate::Selection::caret(Pos::body(1, 0));
+    run(&mut mid, "para.setNumberingValue", json!({"continue": true, "value": 5}));
+    assert_eq!(labels(&mut mid), [Some("1.".into()), Some("5.".into()), Some("6.".into())]);
 
     // Restarting a nested level (level 1) does not reset the enclosing level 0 counter.
     let mut nested = typed("1. Top one\n\ta\nb\n");

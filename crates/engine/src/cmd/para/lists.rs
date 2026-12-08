@@ -159,8 +159,8 @@ pub(crate) fn continue_list_from_typed_label(
         return None;
     }
     let prev = preceding_numbered_list(doc, story, at, target_style)?;
-    let cand_levels: &[u8] = if prev.level == 0 { &[0] } else { &[0, prev.level] };
-    let plausible = cand_levels.iter().any(|&lv| doc.numbering.level(prev.num, lv).is_some_and(|def| label_could_match(def, typed_label)));
+    let max_level = prev.level.min(8);
+    let plausible = (0..=max_level).any(|lv| doc.numbering.level(prev.num, lv).is_some_and(|def| label_could_match(def, typed_label)));
     if !plausible {
         return None;
     }
@@ -174,7 +174,7 @@ pub(crate) fn continue_list_from_typed_label(
             let _ = counters.next_label_indexed(&index, n.num, n.level);
         }
     }
-    for &lv in cand_levels {
+    for lv in 0..=max_level {
         let mut probe = counters.clone();
         if let Some((expected, _)) = probe.next_label_indexed(&index, prev.num, lv)
             && expected == typed_label
@@ -341,7 +341,7 @@ pub(super) fn set_numbering_value(s: &mut Session, v: &Value) -> CmdResult {
         let level = cur.map_or(0, |n| n.level);
         let new = restart_at(s, prev.num, level, value)?;
         let selected = crate::cmd::selected_paths(s);
-        let trailing_old = selected.last().and_then(|p| resolved_numbering(&s.doc, first.story, p));
+        let trailing_old = selected.last().and_then(|p| resolved_numbering(&s.doc, first.story, p)).or(Some(NumRef { num: prev.num, level }));
         for path in &selected {
             let c = resolved_numbering(&s.doc, first.story, path);
             let lv = c.map_or(0, |n| n.level);

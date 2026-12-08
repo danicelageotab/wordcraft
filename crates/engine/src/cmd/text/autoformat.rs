@@ -163,12 +163,21 @@ fn list_autoformat(s: &mut Session) -> Result<bool, CmdError> {
         _ => None,
     };
     let ac = &s.prefs.autocorrect;
-    let target = if let Some(kind) = static_kind {
+    let continued = if ac.numbering && !static_kind.is_some_and(ListKind::is_bullet) {
+        prefix.strip_suffix(' ').and_then(|typed_label| {
+            crate::cmd::para::continue_list_from_typed_label(&s.doc, f.story, &f.path, para.props.style.as_deref(), typed_label)
+        })
+    } else {
+        None
+    };
+    let target = if let Some(cont) = continued {
+        cont
+    } else if let Some(kind) = static_kind {
         if !(if kind.is_bullet() { ac.bullets } else { ac.numbering }) {
             return Ok(false);
         }
-        // Bullets join an existing bullet list; typing "1. " always starts numbering again at 1,
-        // as in Word.
+        // Bullets join an existing bullet list; typing "1. " starts numbering again at 1 unless
+        // it continues a preceding list (e.g., 0-based numbering), as in Word.
         let found = if kind.is_bullet() { s.doc.numbering.find_kind(kind) } else { None };
         let num = match found {
             Some(n) => n,
@@ -176,14 +185,7 @@ fn list_autoformat(s: &mut Session) -> Result<bool, CmdError> {
         };
         NumRef { num, level: 0 }
     } else {
-        if !ac.numbering {
-            return Ok(false);
-        }
-        let Some(typed_label) = prefix.strip_suffix(' ') else { return Ok(false) };
-        let Some(cont) = crate::cmd::para::continue_list_from_typed_label(&s.doc, f.story, &f.path, para.props.style.as_deref(), typed_label) else {
-            return Ok(false);
-        };
-        cont
+        return Ok(false);
     };
     let para = s.doc.para_mut(f.story, &f.path)?;
     para.delete(0, f.off)?;

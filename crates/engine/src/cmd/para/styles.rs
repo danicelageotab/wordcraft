@@ -264,7 +264,7 @@ pub(super) fn update_to_match(s: &mut Session, v: &Value) -> CmdResult {
     };
     char_chain(&mut want_c, direct.style.as_deref());
     want_c.overlay(&CharProps { style: None, ..direct.formatting() });
-    want_p.overlay(&ParaProps { style: None, numbering: None, ..para.props.formatting() });
+    want_p.overlay(&ParaProps { style: None, numbering: None, list_item: None, ..para.props.formatting() });
     // How the style looks now, in the same terms.
     let (have_p, have_c) = match target.kind {
         StyleKind::Character => {
@@ -276,9 +276,21 @@ pub(super) fn update_to_match(s: &mut Session, v: &Value) -> CmdResult {
     };
     let chr = retarget(&target.chr, &have_c, &want_c, CHAR_KEEP)?;
     let mut pp = if target.kind == StyleKind::Paragraph { retarget(&target.para, &have_p, &want_p, PARA_KEEP)? } else { target.para.clone() };
-    let numbering = if target.kind == StyleKind::Paragraph { style_numbering(para.props.numbering, have_p.numbering) } else { None };
-    if numbering.is_some() {
-        pp.numbering = numbering;
+    let base_numbering = target.based_on.as_deref().and_then(|b| sheet.para_style_props(b).0.numbering);
+    let mut strip_numbering = None;
+    if target.kind == StyleKind::Paragraph
+        && let Some(n) = para.props.numbering
+    {
+        if n.num != 0 {
+            pp.numbering = (base_numbering != Some(n)).then_some(n);
+            strip_numbering = Some(n);
+        } else if base_numbering.is_some_and(|i| i.num != 0) {
+            pp.numbering = Some(n);
+            strip_numbering = Some(n);
+        } else if have_p.numbering.is_some_and(|i| i.num != 0) {
+            pp.numbering = None;
+            strip_numbering = Some(n);
+        }
     }
     if let Some(st) = Arc::make_mut(&mut s.doc.styles).get_mut(&id) {
         st.chr = chr;
@@ -291,7 +303,9 @@ pub(super) fn update_to_match(s: &mut Session, v: &Value) -> CmdResult {
             let p = s.doc.para_mut(a.story, &path)?;
             p.props.style = Some(id.clone());
             p.props = strip_matching(&p.props, &want_p, PARA_KEEP);
-            if numbering.is_some() && p.props.numbering == numbering {
+            if let Some(sn) = strip_numbering
+                && p.props.numbering.is_some_and(|pn| pn == sn || (sn.num == 0 && pn.num == 0))
+            {
                 p.props.numbering = None;
             }
             let len = p.len();
@@ -308,8 +322,8 @@ pub(super) fn update_to_match(s: &mut Session, v: &Value) -> CmdResult {
 const CHAR_KEEP: &[&str] = &["style", "link", "ins", "del", "fmtChange"];
 
 /// Paragraph properties Update to Match leaves alone: the style, its outline level (a heading
-/// stays a heading), list numbering and revisions.
-const PARA_KEEP: &[&str] = &["style", "outlineLevel", "numbering", "numChange", "fmtChange"];
+/// stays a heading), list numbering, list-item continuation state and revisions.
+const PARA_KEEP: &[&str] = &["style", "outlineLevel", "numbering", "listItem", "numChange", "fmtChange"];
 
 /// The list numbering a style takes from a paragraph's direct `numbering`: a list, or no list
 /// (`num` 0) only where the style's chain would otherwise give one (`inherited`).

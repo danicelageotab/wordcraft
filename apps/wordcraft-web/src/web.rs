@@ -73,11 +73,9 @@ pub fn start() {
                     let copy_ctx = ctx.clone();
                     let event_clipboard = EventClipboard::new(move || clock.load(Ordering::Relaxed), move |flavors| copy_out(&copy_ctx, flavors))
                         .with_wake(waker(&ctx));
-                    let late_offers = event_clipboard.late_offers();
+                    let web_paste = WebPaste::new(event_clipboard.late_offers());
                     let browser_focused = Rc::new(Cell::new(false));
-                    let paste_gen = Rc::new(Cell::new(0u64));
-                    let clear_pending_paste = Rc::new(Cell::new(false));
-                    if let Err(e) = listen_for_paste(late_offers.clone(), browser_focused.clone(), paste_gen.clone(), clear_pending_paste.clone()) {
+                    if let Err(e) = listen_for_paste(web_paste.clone(), browser_focused.clone()) {
                         log::error!("browser paste listener is unavailable: {e}");
                     }
 
@@ -126,8 +124,7 @@ pub fn start() {
                     let mut session = Session::new(doc);
                     session.system_region = region;
                     let messages = Rc::new(RefCell::new(Vec::new()));
-                    let mut services =
-                        services(&host, ctx.clone(), dirty, messages.clone(), intake, late_offers, paste_gen, clear_pending_paste.clone());
+                    let mut services = services(&host, ctx.clone(), dirty, messages.clone(), intake, web_paste.clone());
                     if let Some(bridge) = &app_bridge {
                         bridge.connect(&mut services, sender.clone());
                     }
@@ -156,7 +153,16 @@ pub fn start() {
                         crate::host::Bridge::set_author(&mut app, &name);
                         author = crate::prefs::HostAuthor::new(&app.session.author, &own);
                     }
-                    Ok(Box::new(WebShell { app, sender, messages, settings, author, frame_nr, focused: browser_focused, clear_pending_paste }))
+                    Ok(Box::new(WebShell {
+                        app,
+                        sender,
+                        messages,
+                        settings,
+                        author,
+                        frame_nr,
+                        focused: browser_focused,
+                        clear_pending_paste: web_paste.clear_pending,
+                    }))
                 }),
             )
             .await;
@@ -274,10 +280,40 @@ impl eframe::App for WebShell {
     }
 }
 
+/// Shared browser-clipboard state coordinated between the DOM `paste` listener, async
+/// `navigator.clipboard` reads, and [`WebShell`].
+#[derive(Clone)]
+struct WebPaste {
+    late: LateOffers,
+    paste_gen: Rc<Cell<u64>>,
+    clear_pending: Rc<Cell<bool>>,
+}
+
+impl WebPaste {
+    fn new(late: LateOffers) -> Self {
+        Self { late, paste_gen: Rc::new(Cell::new(0)), clear_pending: Rc::new(Cell::new(false)) }
+    }
+
+    fn next_gen(&self) -> u64 {
+        let next = self.paste_gen.get().wrapping_add(1);
+        self.paste_gen.set(next);
+        next
+    }
+
+    fn is_current(&self, generation: u64) -> bool {
+        self.paste_gen.get() == generation
+    }
+}
+
 /// Largest picture pasted from the browser's clipboard (as `insert.picture` allows).
 const MAX_PASTED_BYTES: f64 = (200u32 << 20) as f64;
 /// Most pictures one paste inserts.
 const MAX_PASTED_PICTURES: u32 = 20;
+
+fn plain_text_flavor(text: String) -> Flavor {
+    let bytes = if text.contains("\r\n") { text.replace("\r\n", "\n").into_bytes() } else { text.into_bytes() };
+    Flavor::new(TEXT, bytes)
+}
 
 /// Captures the browser's `paste` event for every paste flavor WordCraft understands: plain text,
 /// HTML, RTF (synchronously from `clipboardData`, bounded by [`wordcraft_engine::cmd::paste::MAX_PASTE_BYTES`]),
@@ -285,17 +321,15 @@ const MAX_PASTED_PICTURES: u32 = 20;
 /// handler only reads `text/plain` and drops `text/html` / `text/rtf`, so offering all flavors
 /// here lets `EventClipboard` preserve rich formatting from email, Google Docs, and web pages
 /// while keeping internal copy ownership (`holds_ours`) accurate.
-fn listen_for_paste(late: LateOffers, focused: Rc<Cell<bool>>, paste_gen: Rc<Cell<u64>>, clear_pending: Rc<Cell<bool>>) -> Result<(), String> {
+fn listen_for_paste(paste: WebPaste, focused: Rc<Cell<bool>>) -> Result<(), String> {
     let document = web_sys::window().and_then(|w| w.document()).ok_or("no document")?;
-    let late = Rc::new(late);
     let on_paste = wasm_bindgen::closure::Closure::<dyn FnMut(web_sys::ClipboardEvent)>::new(move |e: web_sys::ClipboardEvent| {
         if !focused.get() {
             return;
         }
         // Invalidate any in-flight async `read_browser_clipboard` and clear any pending button paste.
-        let my_gen = paste_gen.get().wrapping_add(1);
-        paste_gen.set(my_gen);
-        clear_pending.set(true);
+        let my_gen = paste.next_gen();
+        paste.clear_pending.set(true);
         // The target is always eframe's hidden text input while the page has focus; the app decides (#1349).
         let Some(data) = e.clipboard_data() else { return };
         let max = wordcraft_engine::cmd::paste::MAX_PASTE_BYTES;
@@ -312,7 +346,7 @@ fn listen_for_paste(late: LateOffers, focused: Rc<Cell<bool>>, paste_gen: Rc<Cel
             if let Some(plain) = plain
                 && plain.len() <= max
             {
-                flavors.push(Flavor::text(plain.replace("\r\n", "\n")));
+                flavors.push(plain_text_flavor(plain));
             }
             if let Some(html) = html
                 && html.len() <= max
@@ -325,36 +359,12 @@ fn listen_for_paste(late: LateOffers, focused: Rc<Cell<bool>>, paste_gen: Rc<Cel
                 flavors.push(Flavor::new(RTF, rtf.into_bytes()));
             }
             if !flavors.is_empty() {
-                late.offer(flavors);
+                paste.late.offer(flavors);
             }
             return;
         }
         let Some(files) = files else { return };
-        for i in 0..files.length().min(MAX_PASTED_PICTURES) {
-            let Some(file) = files.get(i) else { continue };
-            if !file.type_().starts_with("image/") {
-                continue;
-            }
-            if file.size() > MAX_PASTED_BYTES {
-                log::warn!("pasted picture is larger than 200 MB; not inserted");
-                continue;
-            }
-            let late = late.clone();
-            let paste_gen = paste_gen.clone();
-            let mime = file.type_();
-            wasm_bindgen_futures::spawn_local(async move {
-                match wasm_bindgen_futures::JsFuture::from(file.array_buffer()).await {
-                    Ok(buf) => {
-                        if paste_gen.get() != my_gen {
-                            return;
-                        }
-                        let bytes = js_sys::Uint8Array::new(&buf).to_vec();
-                        late.offer(vec![Flavor::new(mime, bytes)]);
-                    }
-                    Err(e) => log::error!("couldn't read the pasted picture: {e:?}"),
-                }
-            });
-        }
+        spawn_pasted_image_files(&files, &paste, my_gen);
     });
     document.add_event_listener_with_callback("paste", on_paste.as_ref().unchecked_ref()).map_err(|e| format!("{e:?}"))?;
     // The listener lives as long as the page.
@@ -362,30 +372,89 @@ fn listen_for_paste(late: LateOffers, focused: Rc<Cell<bool>>, paste_gen: Rc<Cel
     Ok(())
 }
 
+fn spawn_pasted_image_files(files: &web_sys::FileList, paste: &WebPaste, my_gen: u64) {
+    for i in 0..files.length().min(MAX_PASTED_PICTURES) {
+        let Some(file) = files.get(i) else { continue };
+        if !file.type_().starts_with("image/") {
+            continue;
+        }
+        if file.size() > MAX_PASTED_BYTES {
+            log::warn!("pasted picture is larger than 200 MB; not inserted");
+            continue;
+        }
+        let paste = paste.clone();
+        let mime = file.type_();
+        wasm_bindgen_futures::spawn_local(async move {
+            match wasm_bindgen_futures::JsFuture::from(file.array_buffer()).await {
+                Ok(buf) => {
+                    if !paste.is_current(my_gen) {
+                        return;
+                    }
+                    let bytes = js_sys::Uint8Array::new(&buf).to_vec();
+                    paste.late.offer(vec![Flavor::new(mime, bytes)]);
+                }
+                Err(e) => log::error!("couldn't read the pasted picture: {e:?}"),
+            }
+        });
+    }
+}
+
+async fn read_clipboard_item_text(item: &web_sys::ClipboardItem, mime: &str, max: usize) -> Option<String> {
+    let blob = wasm_bindgen_futures::JsFuture::from(item.get_type(mime)).await.ok()?.dyn_into::<web_sys::Blob>().ok()?;
+    if blob.size() > max as f64 {
+        return None;
+    }
+    let text = wasm_bindgen_futures::JsFuture::from(blob.text()).await.ok()?.as_string()?;
+    let keep = if mime == "text/plain" { !text.is_empty() } else { !text.trim().is_empty() };
+    (keep && text.len() <= max).then_some(text)
+}
+
+async fn read_clipboard_item(item: &web_sys::ClipboardItem, max: usize) -> Vec<Flavor> {
+    let types: Vec<String> = item.types().iter().filter_map(|v| v.as_string()).collect();
+    let mut flavors = Vec::new();
+    let mut has_plain = false;
+    for (mime, flavor_mime) in [("text/plain", TEXT), ("text/html", HTML), ("text/rtf", RTF)] {
+        if !types.iter().any(|t| t == mime) {
+            continue;
+        }
+        let Some(text) = read_clipboard_item_text(item, mime, max).await else { continue };
+        if mime == "text/plain" {
+            has_plain = true;
+            flavors.push(plain_text_flavor(text));
+        } else {
+            flavors.push(Flavor::new(flavor_mime, text.into_bytes()));
+        }
+    }
+    if !has_plain
+        && let Some(img_mime) = types.iter().find(|t| t.as_str() == "image/png").or_else(|| types.iter().find(|t| t.starts_with("image/")))
+        && let Ok(blob_val) = wasm_bindgen_futures::JsFuture::from(item.get_type(img_mime)).await
+        && let Ok(blob) = blob_val.dyn_into::<web_sys::Blob>()
+        && blob.size() <= MAX_PASTED_BYTES
+        && let Ok(buf) = wasm_bindgen_futures::JsFuture::from(blob.array_buffer()).await
+    {
+        let bytes = js_sys::Uint8Array::new(&buf).to_vec();
+        return vec![Flavor::new(img_mime.clone(), bytes)];
+    }
+    flavors
+}
+
 /// Reads the browser clipboard asynchronously when the user invokes Paste from the ribbon or
 /// context menu (outside a DOM `paste` event). Tries `navigator.clipboard.read()` first to capture
 /// rich HTML/RTF/images alongside plain text, falling back to `readText()`.
-fn read_browser_clipboard(
-    late: LateOffers,
-    ctx: egui::Context,
-    messages: Rc<RefCell<Vec<String>>>,
-    paste_gen: Rc<Cell<u64>>,
-    clear_pending: Rc<Cell<bool>>,
-) {
-    let my_gen = paste_gen.get().wrapping_add(1);
-    paste_gen.set(my_gen);
-    clear_pending.set(false);
+fn read_browser_clipboard(paste: WebPaste, ctx: egui::Context, messages: Rc<RefCell<Vec<String>>>) {
+    let my_gen = paste.next_gen();
+    paste.clear_pending.set(false);
     wasm_bindgen_futures::spawn_local(async move {
         let Some(window) = web_sys::window() else {
-            if paste_gen.get() == my_gen {
-                clear_pending.set(true);
+            if paste.is_current(my_gen) {
+                paste.clear_pending.set(true);
             }
             return;
         };
         let clipboard = window.navigator().clipboard();
         if clipboard.is_undefined() || clipboard.is_null() {
-            if paste_gen.get() == my_gen {
-                clear_pending.set(true);
+            if paste.is_current(my_gen) {
+                paste.clear_pending.set(true);
                 messages.borrow_mut().push("Browser clipboard access is unavailable. Use Ctrl+V or ⌘V to paste.".to_string());
                 ctx.request_repaint();
             }
@@ -401,40 +470,7 @@ fn read_browser_clipboard(
             read_ok = true;
             let items = js_sys::Array::from(&items_val);
             if let Ok(item) = items.get(0).dyn_into::<web_sys::ClipboardItem>() {
-                let types: Vec<String> = item.types().iter().filter_map(|v| v.as_string()).collect();
-                let mut has_plain = false;
-                for (mime, flavor_mime) in [("text/plain", TEXT), ("text/html", HTML), ("text/rtf", RTF)] {
-                    if !types.iter().any(|t| t == mime) {
-                        continue;
-                    }
-                    let Ok(blob_val) = wasm_bindgen_futures::JsFuture::from(item.get_type(mime)).await else { continue };
-                    let Ok(blob) = blob_val.dyn_into::<web_sys::Blob>() else { continue };
-                    if blob.size() > max as f64 {
-                        continue;
-                    }
-                    let Ok(text_val) = wasm_bindgen_futures::JsFuture::from(blob.text()).await else { continue };
-                    let Some(text) = text_val.as_string() else { continue };
-                    let keep = if mime == "text/plain" { !text.is_empty() } else { !text.trim().is_empty() };
-                    if keep && text.len() <= max {
-                        if mime == "text/plain" {
-                            has_plain = true;
-                            flavors.push(Flavor::text(text.replace("\r\n", "\n")));
-                        } else {
-                            flavors.push(Flavor::new(flavor_mime, text.into_bytes()));
-                        }
-                    }
-                }
-                if !has_plain
-                    && let Some(img_mime) =
-                        types.iter().find(|t| t.as_str() == "image/png").or_else(|| types.iter().find(|t| t.starts_with("image/")))
-                    && let Ok(blob_val) = wasm_bindgen_futures::JsFuture::from(item.get_type(img_mime)).await
-                    && let Ok(blob) = blob_val.dyn_into::<web_sys::Blob>()
-                    && blob.size() <= MAX_PASTED_BYTES
-                    && let Ok(buf) = wasm_bindgen_futures::JsFuture::from(blob.array_buffer()).await
-                {
-                    let bytes = js_sys::Uint8Array::new(&buf).to_vec();
-                    flavors = vec![Flavor::new(img_mime.clone(), bytes)];
-                }
+                flavors = read_clipboard_item(&item, max).await;
             }
         } else if has_read_text && let Ok(text_val) = wasm_bindgen_futures::JsFuture::from(clipboard.read_text()).await {
             read_ok = true;
@@ -442,17 +478,17 @@ fn read_browser_clipboard(
                 && !text.is_empty()
                 && text.len() <= max
             {
-                flavors.push(Flavor::text(text.replace("\r\n", "\n")));
+                flavors.push(plain_text_flavor(text));
             }
         }
 
-        if paste_gen.get() != my_gen {
+        if !paste.is_current(my_gen) {
             return;
         }
         if !flavors.is_empty() {
-            late.offer(flavors);
+            paste.late.offer(flavors);
         } else {
-            clear_pending.set(true);
+            paste.clear_pending.set(true);
             let msg = if read_ok {
                 "the clipboard is empty".to_string()
             } else {
@@ -471,9 +507,7 @@ fn services(
     dirty: Rc<Cell<bool>>,
     messages: Rc<RefCell<Vec<String>>>,
     intake: FileIntake,
-    late: LateOffers,
-    paste_gen: Rc<Cell<u64>>,
-    clear_pending_paste: Rc<Cell<bool>>,
+    paste: WebPaste,
 ) -> Services {
     let font_ctx = ctx.clone();
     let font_messages = messages.clone();
@@ -487,7 +521,7 @@ fn services(
             load_system_fonts(font_ctx.clone(), font_messages.clone());
         })),
         read_clipboard: Some(Box::new(move || {
-            read_browser_clipboard(late.clone(), ctx.clone(), messages.clone(), paste_gen.clone(), clear_pending_paste.clone());
+            read_browser_clipboard(paste.clone(), ctx.clone(), messages.clone());
         })),
         ..Default::default()
     }

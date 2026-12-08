@@ -143,10 +143,11 @@ pub(super) fn view(row: &mut RibbonRow<'_>, app: &mut WordApp) {
             .icon(IconId::new("arrangeAll"))
             .arrangement(Arrangement::Stacked)
             .show(ui);
-        Button::command(CommandRef::new("view.split"))
-            .label(tl!("Split").to_string())
+        ToggleButton::command(CommandRef::new("view.split"))
+            .label(if v.split { tl!("Remove\nSplit") } else { tl!("Split") }.to_string())
             .icon(IconId::new("wordcraft.split"))
             .arrangement(Arrangement::Stacked)
+            .selected(v.split)
             .show(ui);
         // Across the app's windows (#322; `windows`), read in this pass.
         let w = app.session.windows.clone();

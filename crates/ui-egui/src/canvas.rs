@@ -49,6 +49,7 @@ mod reading_metrics;
 mod revision_tip;
 pub(crate) mod rulers;
 mod source;
+pub(crate) mod split;
 mod story;
 
 pub use balloons::{deselect_balloon, select_balloon};
@@ -105,6 +106,8 @@ pub struct CanvasState {
     pub(crate) reading: ReadingState,
     /// What the last pass showed.
     pub(crate) shown: ShownPages,
+    /// Split window state (`View › Window › Split`): second pane view, divider position, active pane.
+    pub(crate) split: split::SplitState,
     /// The page's request for the keyboard has not been taken yet (a window's page starts with it set: production's
     /// `want_focus` started on). Kept until a real run takes it, because a measuring run moves no focus
     /// (`focus::request` is `false` there).
@@ -391,8 +394,13 @@ impl CanvasState {
         self.shown.canvas
     }
 
-    /// Whether `p` is on the canvas body.
+    /// Whether `p` is on the canvas body (either pane or the divider while split is active).
     pub fn contains(&self, p: Pos2) -> bool {
+        if self.split.open {
+            return (self.split.top_shown.canvas.is_some() && self.split.top_shown.rect.contains(p))
+                || (self.split.bottom_shown.canvas.is_some() && self.split.bottom_shown.rect.contains(p))
+                || self.split.full_rect.contains(p);
+        }
         self.shown.canvas.is_some() && self.shown.rect.contains(p)
     }
 
@@ -425,6 +433,7 @@ impl Default for CanvasState {
             view: PageViewState::default(),
             reading: ReadingState::default(),
             shown: ShownPages::default(),
+            split: split::SplitState::default(),
             focus_pending: true,
             focus_after_pass: None,
             resident_pictures: 0,
@@ -809,16 +818,100 @@ pub fn show(app: &mut WordApp, ui: &mut Ui) {
     if app.session.view.read_mode {
         show_reading(app, ui, &layout, full, &metrics);
     } else {
-        show_pages(app, ui, &layout, full);
+        split::sync_transition(app, app.session.view.split);
+        if app.session.view.split && split::handle_pre_pass(app, ui.ctx(), full) {
+            split::show_split(app, ui, &layout, full);
+        } else {
+            show_page_pane(app, ui, &layout, full, None);
+        }
     }
 }
 
-/// The page view and everything shown over it.
-fn show_pages(app: &mut WordApp, ui: &mut Ui, layout: &Arc<DocLayout>, full: Rect) {
+fn take_pane_view(app: &mut WordApp, pane: Option<split::ActivePane>) -> PageViewState {
+    match pane {
+        Some(split::ActivePane::Bottom) => std::mem::take(&mut app.canvas.split.bottom_view),
+        _ => std::mem::take(&mut app.canvas.view),
+    }
+}
+
+fn put_pane_view(app: &mut WordApp, pane: Option<split::ActivePane>, state: PageViewState) {
+    match pane {
+        Some(split::ActivePane::Bottom) => app.canvas.split.bottom_view = state,
+        _ => app.canvas.view = state,
+    }
+}
+
+fn store_pane_shown(app: &mut WordApp, pane: Option<split::ActivePane>, shown: &ShownPages) {
+    match pane {
+        Some(split::ActivePane::Top) => app.canvas.split.top_shown = shown.clone(),
+        Some(split::ActivePane::Bottom) => app.canvas.split.bottom_shown = shown.clone(),
+        None => {}
+    }
+}
+
+fn pane_label(pane: Option<split::ActivePane>) -> &'static str {
+    match pane {
+        Some(split::ActivePane::Bottom) => tl!("Document (Split)"),
+        _ => tl!("Document"),
+    }
+}
+
+/// Dispatches a single page pane (unsplit, active split pane, or inactive split pane).
+pub(super) fn show_page_pane(app: &mut WordApp, ui: &mut Ui, layout: &Arc<DocLayout>, rect: Rect, pane: Option<split::ActivePane>) {
+    if let Some(which) = pane
+        && which != app.canvas.split.active
+    {
+        show_inactive_pane(app, ui, layout, rect, which);
+    } else {
+        show_pages(app, ui, layout, rect, pane);
+    }
+}
+
+/// Renders the inactive pane of a split window: the same live document and marks, with its own
+/// independent scroll position, without competing for keyboard focus, caret follow, or overlays.
+fn show_inactive_pane(app: &mut WordApp, ui: &mut Ui, layout: &Arc<DocLayout>, rect: Rect, which: split::ActivePane) {
+    let mut state = take_pane_view(app, Some(which));
+    sync_view_state(app, &mut state);
+    let dim_body = dims_body(app, layout);
+    let hidden = crate::objects::dragged_off_page(app.canvas.object_gesture.as_ref());
+    let selected = selection_page_rects(app, layout);
+    let areas = mark_areas(app, layout, &selected);
+    let bodies = app.canvas.cached_page_bodies(layout);
+    let options =
+        LayoutOptions { markup: f64::from(markup_width(app)), min_columns: if app.session.view.multi_page { 2 } else { 1 }, ..LayoutOptions::WORD };
+    let paper = DataColor::new(paper_color(app));
+    let source = source::WordPages::new(app, layout, dim_body, hidden);
+    let described = preview_sel(app).unwrap_or(app.session.sel_ends()).clone();
+    let describer = crate::a11y::DocumentDescriber::new(source.doc(), layout.clone(), (described.anchor.clone(), described.focus.clone()));
+    let animations = app.animations_on();
+    let mut body_rect = rect;
+    let mut body_view = None;
+    let out = PageView::new(pane_label(Some(which)), &source, &mut state, paper)
+        .options(options)
+        .bodies(&bodies)
+        .navigation(navigation_options(animations))
+        .rulers(false)
+        .access(&describer)
+        .show_at(ui, rect, |ui, body| {
+            body_rect = body.rect;
+            body_view = Some(body.view);
+            TextMarks::over(body.pages).areas(&areas).show_at(ui, body.rect);
+            gridlines::show(app, ui, layout, body);
+        });
+    app.canvas.page_keys = source.into_keys();
+    let view_rect = body_view.map_or(body_rect, |v| v.rect);
+    let shown =
+        ShownPages { rect: body_rect, pages: out.pages.clone(), laid: laid_rects(&out), view: view_rect, canvas: Some(out.canvas.response.id) };
+    store_pane_shown(app, Some(which), &shown);
+    put_pane_view(app, Some(which), state);
+}
+
+/// The page view and everything shown over it (unsplit or the active pane of a split window).
+fn show_pages(app: &mut WordApp, ui: &mut Ui, layout: &Arc<DocLayout>, full: Rect, pane: Option<split::ActivePane>) {
     // The document's layout the pages are drawn from: the pass's keys and press run inside the page view, after the
     // pages took it.
     let laid_before = app.session.layout();
-    let mut state = std::mem::take(&mut app.canvas.view);
+    let mut state = take_pane_view(app, pane);
     sync_view_state(app, &mut state);
     let before = (state.zoom, state.fit);
     if app.canvas.nav_to_caret {
@@ -877,7 +970,7 @@ fn show_pages(app: &mut WordApp, ui: &mut Ui, layout: &Arc<DocLayout>, full: Rec
         .filter(|(_, id)| !crate::app::command_board::command_enabled(app, id))
         .fold(EditSet::NONE, |set, (command, _)| set.with(command));
     let animations = app.animations_on();
-    let out = PageView::new(tl!("Document"), &source, &mut state, paper)
+    let page_view = PageView::new(pane_label(pane), &source, &mut state, paper)
         .options(options)
         // Hide White Space cuts each page to its text area: without the bodies the pages show whole.
         .bodies(&bodies)
@@ -887,69 +980,70 @@ fn show_pages(app: &mut WordApp, ui: &mut Ui, layout: &Arc<DocLayout>, full: Rec
         .rulers(show_rulers)
         .snap(crate::objects::snap(app, layout))
         .tool_regions(regions)
-        .access(&describer)
-        .show(ui, |ui, body| {
-            body_rect = body.rect;
-            body_view = Some(body.view);
-            // Canvas controls take their presses first, then the tool host runs, then the caret shows over them.
-            TextMarks::over(body.pages).areas(&areas).show_at(ui, body.rect);
-            gridlines::show(app, ui, layout, body);
-            crate::content_controls::show(app, ui, layout, body);
-            strip_click = equation_frame::show(app, ui, layout, body);
-            crate::crop::show(app, ui, layout, body);
-            crate::objects::show(app, ui, layout, body);
-            // Shown after the selection areas: across controls the later one is on top of a press, and a border
-            // beats the area it lies in (the engine's `target_at` answers none where a border is).
-            crate::table_mouse::show(app, ui, layout, body);
-            crate::table_resize::show(app, ui, layout, body);
-            crate::ink::show(app, ui, layout, body);
-            crate::dialogs_smart_art::frame_button(app, ui, body.pages, layout);
-            if let Some(pass) = body.pass {
-                ran = true;
-                let response = run_page_tool(app, ui, layout, body, pass);
-                // A right click the page tool left asks for the menu: what it clicked becomes the selection first, so
-                // the menu acts on it (the page tool takes the primary button only).
-                if let Some(request) = response.context.filter(|r| !matches!(r.source, ContextSource::Key)) {
-                    input::handle_secondary_selection(app, body, layout, request.at);
-                }
-                tool_response = Some(response);
-                caret::paint_caret(app, ui, pass, body, Env::of(ui).motion.mode);
-                // This pass's keys and press have moved the caret: follow it, not the one from before the pass.
-                let fresh = app.session.layout();
-                caret_after = fresh.caret_on(&preview_sel(app).unwrap_or(app.session.sel_ends()).focus, app.session.page_hint);
-                if app.canvas.scroll_to_caret
-                    && !held
-                    && let Some(c) = &caret_after
-                {
-                    match body.pages.iter().find(|p| p.page == c.page) {
-                        Some(placed) => {
-                            let s = placed.scale as f32;
-                            let top_left = placed.to_screen(Point::new(f64::from(c.x), f64::from(c.top)));
-                            let r = Rect::from_min_size(top_left, vec2((c.width * s).max(2.0), c.height * s)).expand2(vec2(40.0, 60.0));
-                            fix.delta = (
-                                overshoot((r.min.x, r.max.x), (body.rect.min.x, body.rect.max.x)),
-                                overshoot((r.min.y, r.max.y), (body.rect.min.y, body.rect.max.y)),
-                            );
-                        }
-                        None => {
-                            let h = fresh.pages.get(c.page).map_or(1.0, |p| p.h.max(1.0));
-                            fix.go_to = Some((c.page, f64::from(c.top / h)));
-                            unplaced = Some((c.page, h, *c));
-                        }
+        .access(&describer);
+    let draw_body = |ui: &mut Ui, body: &PageBody<'_>| {
+        body_rect = body.rect;
+        body_view = Some(body.view);
+        // Canvas controls take their presses first, then the tool host runs, then the caret shows over them.
+        TextMarks::over(body.pages).areas(&areas).show_at(ui, body.rect);
+        gridlines::show(app, ui, layout, body);
+        crate::content_controls::show(app, ui, layout, body);
+        strip_click = equation_frame::show(app, ui, layout, body);
+        crate::crop::show(app, ui, layout, body);
+        crate::objects::show(app, ui, layout, body);
+        // Shown after the selection areas: across controls the later one is on top of a press, and a border
+        // beats the area it lies in (the engine's `target_at` answers none where a border is).
+        crate::table_mouse::show(app, ui, layout, body);
+        crate::table_resize::show(app, ui, layout, body);
+        crate::ink::show(app, ui, layout, body);
+        crate::dialogs_smart_art::frame_button(app, ui, body.pages, layout);
+        if let Some(pass) = body.pass {
+            ran = true;
+            let response = run_page_tool(app, ui, layout, body, pass);
+            // A right click the page tool left asks for the menu: what it clicked becomes the selection first, so
+            // the menu acts on it (the page tool takes the primary button only).
+            if let Some(request) = response.context.filter(|r| !matches!(r.source, ContextSource::Key)) {
+                input::handle_secondary_selection(app, body, layout, request.at);
+            }
+            tool_response = Some(response);
+            caret::paint_caret(app, ui, pass, body, Env::of(ui).motion.mode);
+            // This pass's keys and press have moved the caret: follow it, not the one from before the pass.
+            let fresh = app.session.layout();
+            caret_after = fresh.caret_on(&preview_sel(app).unwrap_or(app.session.sel_ends()).focus, app.session.page_hint);
+            if app.canvas.scroll_to_caret
+                && !held
+                && let Some(c) = &caret_after
+            {
+                match body.pages.iter().find(|p| p.page == c.page) {
+                    Some(placed) => {
+                        let s = placed.scale as f32;
+                        let top_left = placed.to_screen(Point::new(f64::from(c.x), f64::from(c.top)));
+                        let r = Rect::from_min_size(top_left, vec2((c.width * s).max(2.0), c.height * s)).expand2(vec2(40.0, 60.0));
+                        fix.delta = (
+                            overshoot((r.min.x, r.max.x), (body.rect.min.x, body.rect.max.x)),
+                            overshoot((r.min.y, r.max.y), (body.rect.min.y, body.rect.max.y)),
+                        );
+                    }
+                    None => {
+                        let h = fresh.pages.get(c.page).map_or(1.0, |p| p.h.max(1.0));
+                        fix.go_to = Some((c.page, f64::from(c.top / h)));
+                        unplaced = Some((c.page, h, *c));
                     }
                 }
-                // The mini toolbar's anchor is settled in the pass that shows it. Anchor only to visible
-                // selection geometry, and to the live selection while a preview moves the text.
-                let anchor_rects = if app.canvas.command_previewed.is_some() {
-                    live_selection_screen_rects(app, body.pages)
-                } else {
-                    screen_rects(&selected, body.pages)
-                };
-                app.canvas.mini_anchor = crate::mini_toolbar::visible_anchor(anchor_rects, body.view.rect, crate::mini_toolbar::starts_rtl(app));
-                // The bar is its own floating layer: shown after the host, it keeps its buttons' presses (S-L410).
-                crate::mini_toolbar::show(app, ui, body);
             }
-        });
+            // The mini toolbar's anchor is settled in the pass that shows it. Anchor only to visible
+            // selection geometry, and to the live selection while a preview moves the text.
+            let anchor_rects = if app.canvas.command_previewed.is_some() {
+                live_selection_screen_rects(app, body.pages)
+            } else {
+                screen_rects(&selected, body.pages)
+            };
+            app.canvas.mini_anchor = crate::mini_toolbar::visible_anchor(anchor_rects, body.view.rect, crate::mini_toolbar::starts_rtl(app));
+            // The bar is its own floating layer: shown after the host, it keeps its buttons' presses (S-L410).
+            crate::mini_toolbar::show(app, ui, body);
+        }
+    };
+    let out = if pane.is_some() { page_view.show_at(ui, full, draw_body) } else { page_view.show(ui, draw_body) };
     let caret = caret_after.or(caret);
     app.canvas.page_keys = source.into_keys();
     let side = out.spacing.side as f32;
@@ -1049,14 +1143,16 @@ fn show_pages(app: &mut WordApp, ui: &mut Ui, layout: &Arc<DocLayout>, full: Rec
     // A window's page has the keyboard from its first pass (production's `want_focus` started on), so typing lands
     // without a click; a modal dialog keeps the keyboard until it closes.
     let view_rect = body_view.map_or(body_rect, |v| v.rect);
-    app.canvas.shown =
+    let shown =
         ShownPages { rect: body_rect, pages: out.pages.clone(), laid: laid_rects(&out), view: view_rect, canvas: Some(out.canvas.response.id) };
+    store_pane_shown(app, pane, &shown);
+    app.canvas.shown = shown;
     if app.canvas.focus_pending && !app.modal_open() {
         let ctx = ui.ctx().clone();
         app.canvas.focus_page(&ctx);
     }
     app.canvas.resident_pictures = out.resident_pictures();
-    app.canvas.view = state;
+    put_pane_view(app, pane, state);
     if out.toggle_white_space {
         let _ = app.run("view.hideWhiteSpace", json!({"value": !app.session.view.hide_white_space}));
     }

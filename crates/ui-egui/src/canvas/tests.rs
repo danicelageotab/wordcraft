@@ -3165,3 +3165,125 @@ fn simple_markup_keeps_the_markup_area_for_comments_only() {
     a.run("view.commentsPane", json!({"value": false})).unwrap();
     assert!(markup_width(&a) > 0.0, "Simple Markup: comments in balloons");
 }
+
+/// GEOAPP-2022: `View › Window › Split` shows two stacked views of the same live document with
+/// independent scroll positions, click-to-activate switching, live edits across both panes, and
+/// divider double-click / command removal preserving the active pane's scroll offset.
+#[test]
+fn split_window_shows_two_independent_live_panes_of_one_document() {
+    use crate::canvas::split::ActivePane;
+    let mut a = WordApp::new(wordcraft_engine::Session::new(wordcraft_doc::Document::new()), Default::default());
+    a.run("text.insert", json!({"text": "lorem ipsum dolor sit amet consectetur ".repeat(1500)})).unwrap();
+    a.run("caret.docStart", json!({})).unwrap();
+    a.ui.animations = crate::theme::Animations::Off;
+    let mut h = crate::test_harness::builder().with_size(egui::vec2(1280.0, 900.0)).with_step_dt(1.0 / 60.0).build_ui_state(
+        |ui, app: &mut WordApp| {
+            let ctx = ui.ctx().clone();
+            app.logic(&ctx);
+            app.ui(ui);
+        },
+        a,
+    );
+    steps(&mut h, 4);
+    // Toggle split on.
+    h.state_mut().run("view.split", json!({"value": true})).unwrap();
+    steps(&mut h, 3);
+    assert!(h.state().session.view.split);
+    assert!(h.state().canvas.split.open);
+    let top_rect = h.state().canvas.split.top_shown.rect;
+    let bottom_rect = h.state().canvas.split.bottom_shown.rect;
+    assert!(top_rect.height() > 100.0 && bottom_rect.height() > 100.0, "both panes visible: top={top_rect:?} bottom={bottom_rect:?}");
+    assert!(top_rect.bottom() <= bottom_rect.top() + 1.0, "stacked without overlap: top={top_rect:?} bottom={bottom_rect:?}");
+    assert_ne!(h.state().canvas.split.top_shown.canvas, h.state().canvas.split.bottom_shown.canvas);
+    assert!(!h.state().canvas.split.top_shown.pages.is_empty());
+    assert!(!h.state().canvas.split.bottom_shown.pages.is_empty());
+
+    // Scroll the bottom pane independently using mouse wheel over its center.
+    let top_before = h.state().canvas.view.offset.1;
+    let bottom_center = bottom_rect.center();
+    h.event(egui::Event::PointerMoved(bottom_center));
+    for _ in 0..8 {
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: egui::vec2(0.0, -3.0),
+            phase: egui::TouchPhase::Move,
+            modifiers: egui::Modifiers::NONE,
+            source: egui::MouseWheelSource::Wheel,
+        });
+        h.app_frame();
+    }
+    steps(&mut h, 2);
+    let bottom_scrolled = h.state().canvas.split.bottom_view.offset.1;
+    assert!(bottom_scrolled > 100.0, "bottom pane scrolled independently, got {bottom_scrolled}");
+    assert!((h.state().canvas.view.offset.1 - top_before).abs() < 1.0, "top pane scroll unchanged: {}", h.state().canvas.view.offset.1);
+
+    // Click inside the bottom pane: activates it without resetting its scroll offset.
+    h.event(egui::Event::PointerMoved(bottom_center));
+    h.event(egui::Event::PointerButton { pos: bottom_center, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
+    h.app_frame();
+    h.event(egui::Event::PointerButton {
+        pos: bottom_center,
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    steps(&mut h, 2);
+    assert_eq!(h.state().canvas.split.active, ActivePane::Bottom);
+    assert!(h.state().canvas.focused(&h.ctx), "clicked bottom pane took keyboard focus");
+    assert!(h.state().canvas.split.bottom_view.offset.1 > 100.0, "activating bottom pane kept its scroll offset");
+
+    // Live edit reflects immediately in the single shared document while top pane keeps its scroll.
+    h.state_mut().run("text.insert", json!({"text": " [LIVE]"})).unwrap();
+    steps(&mut h, 2);
+    let full_text = h.state().session.doc.plain_text(wordcraft_doc::StoryRef::Body);
+    assert!(full_text.contains("[LIVE]"), "edit landed in live document: {full_text}");
+    assert!((h.state().canvas.view.offset.1 - top_before).abs() < 1.0, "editing in bottom pane didn't jump top pane");
+
+    // Removing split keeps the active (bottom) pane's scroll position.
+    let kept_offset = h.state().canvas.split.bottom_view.offset.1;
+    h.state_mut().run("view.split", json!({"value": false})).unwrap();
+    steps(&mut h, 2);
+    assert!(!h.state().session.view.split);
+    assert!(!h.state().canvas.split.open);
+    assert!(
+        (h.state().canvas.view.offset.1 - kept_offset).abs() < 2.0,
+        "single view kept active pane scroll: {} vs {kept_offset}",
+        h.state().canvas.view.offset.1
+    );
+
+    // Re-split and remove by double-clicking the divider.
+    h.state_mut().run("view.split", json!({"value": true})).unwrap();
+    // Let the earlier bottom-pane click age past egui's double-click window before double-clicking the divider.
+    steps(&mut h, 25);
+    assert!(h.state().canvas.split.open);
+    let div_pos = h.state().canvas.split.divider_rect.center();
+    h.event(egui::Event::PointerMoved(div_pos));
+    for _ in 0..2 {
+        h.event(egui::Event::PointerButton { pos: div_pos, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
+        h.app_frame();
+        h.event(egui::Event::PointerButton { pos: div_pos, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
+        h.app_frame();
+    }
+    steps(&mut h, 2);
+    assert!(!h.state().session.view.split, "double-clicking divider removes split");
+    assert!(!h.state().canvas.split.open);
+}
+
+/// GEOAPP-2022: In single-window hosts (web), `view.newWindow` is disabled with a reason instead
+/// of being an enabled no-op button.
+#[test]
+fn new_window_is_disabled_in_single_window_mode() {
+    let mut a = WordApp::new(wordcraft_engine::Session::new(wordcraft_doc::Document::new()), Default::default());
+    a.windows.single();
+    let mut h = crate::test_harness::builder().with_size(egui::vec2(1024.0, 720.0)).build_ui_state(
+        |ui, app: &mut WordApp| {
+            let ctx = ui.ctx().clone();
+            app.logic(&ctx);
+            app.ui(ui);
+        },
+        a,
+    );
+    steps(&mut h, 2);
+    assert!(!h.state().session.windows.available);
+    assert!(h.state().session.why_disabled("view.newWindow").is_some());
+}

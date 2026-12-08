@@ -350,9 +350,18 @@ impl WordApp {
             let params = if fired.command.params.is_null() { json!({}) } else { fired.command.params.clone() };
             let from_key = fired.source == FireSource::Key;
 
-            let (id, params) = if id == "edit.pasteFormat" && from_key { self.paste_format_command(ctx, fired.mods, params) } else { (id, params) };
+            let (id, params, expect_dom_paste) = if id == "edit.pasteFormat" && from_key {
+                match self.paste_format_command(ctx, fired.mods, params) {
+                    PasteFormatAction::Run(id, params) => (id, params, false),
+                    PasteFormatAction::Skip => continue,
+                }
+            } else {
+                // Only chords that fire a browser DOM `paste` event suppress async clipboard reads.
+                (id, params, from_key && id == "edit.paste")
+            };
             if from_key && id != "edit.pasteFormat" {
                 self.canvas.ignore_next_paste = false;
+                self.canvas.paste_next_as_text = false;
                 self.canvas.paste_wait_since = None;
             }
             // An Undo or Redo that is not a focused field's own edit (S-L187 sends that one to the
@@ -363,7 +372,15 @@ impl WordApp {
                 self.edits = host;
                 self.edits_gesture = None;
             }
-            let result = if fired.source == FireSource::Automation { self.execute(id, params) } else { self.run(id, params) };
+            let pasted = fired.pasted.as_ref().and_then(|c| c.text.as_deref());
+            if pasted.is_some() && (self.ui.backstage || self.modal_open()) {
+                continue;
+            }
+            let result = if fired.source == FireSource::Automation {
+                self.execute(id, params)
+            } else {
+                self.run_with_pasted(id, params, pasted, expect_dom_paste)
+            };
             if from_key && result.is_ok() {
                 crate::announce::after_shortcut(self, id, ctx);
             }
@@ -381,8 +398,9 @@ impl WordApp {
     /// Painter) picked up; with none picked up it pastes the clipboard as text only, as Word for
     /// Windows does (#1537, #4943). Another key bound to Paste Formatting only pastes formatting.
     /// On platforms where a browser paste event follows Mod+Shift+V, pasting formatting arms
-    /// `ignore_next_paste` so that paired paste event is dropped.
-    fn paste_format_command(&mut self, ctx: &egui::Context, fired_mods: craft::keymap::Mods, params: Value) -> (&'static str, Value) {
+    /// `ignore_next_paste` so that paired paste event is dropped, and pasting without copied
+    /// formatting arms `paste_next_as_text` so the paired paste event runs `edit.pasteText`.
+    fn paste_format_command(&mut self, ctx: &egui::Context, fired_mods: craft::keymap::Mods, params: Value) -> PasteFormatAction {
         let formatting = self.session.painter.is_some() || self.session.copied_format.is_some();
         // `fired.mods` carries the chord's modifiers across every OS window, even after a quick
         // tap releases the physical keys before `run_fired` runs.
@@ -400,10 +418,28 @@ impl WordApp {
                 .any(|binding| Some(binding.trigger.chord.effective(platform)) == default);
         if formatting && chord && self.canvas.paste_event_follows_chord && !std::mem::take(&mut self.canvas.paste_event_consumed_same_frame) {
             self.canvas.ignore_next_paste = true;
+            self.canvas.paste_next_as_text = false;
             self.canvas.paste_wait_since = Some(ctx.input(|i| i.time));
         }
-        if !formatting && chord { ("edit.pasteText", json!({})) } else { ("edit.pasteFormat", params) }
+        if !formatting && chord {
+            if self.canvas.paste_event_follows_chord {
+                if !std::mem::take(&mut self.canvas.paste_event_consumed_same_frame) {
+                    self.canvas.paste_next_as_text = true;
+                    self.canvas.ignore_next_paste = false;
+                    self.canvas.paste_wait_since = Some(ctx.input(|i| i.time));
+                }
+                return PasteFormatAction::Skip;
+            }
+            PasteFormatAction::Run("edit.pasteText", json!({}))
+        } else {
+            PasteFormatAction::Run("edit.pasteFormat", params)
+        }
     }
+}
+
+enum PasteFormatAction {
+    Run(&'static str, Value),
+    Skip,
 }
 
 #[cfg(test)]

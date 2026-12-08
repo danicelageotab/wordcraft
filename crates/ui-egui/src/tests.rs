@@ -4097,6 +4097,404 @@ fn a_paste_onto_the_focused_page_inserts_one_picture() {
     assert_eq!(object_count(h.state_mut()), 1, "once");
 }
 
+/// Mirrors `wordcraft-web`'s `WebShell` clipboard wiring (`EventClipboard` + `AtomicU64` frame
+/// clock + `note_paste_event`) so web paste paths are tested end-to-end without a browser.
+struct WebPasteShell {
+    app: WordApp,
+    frame_nr: std::sync::Arc<std::sync::atomic::AtomicU64>,
+}
+
+impl eframe::App for WebPasteShell {
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.app.logic(ctx);
+    }
+
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        let has_paste = raw.events.iter().any(|e| matches!(e, egui::Event::Paste(_) | egui::Event::PasteImage(_)));
+        self.app.note_paste_event(has_paste);
+        let frame_nr = &self.frame_nr;
+        craft::ui::shell::embed::before_input(ctx, |out| {
+            let input = self.app.frame_input(out);
+            frame_nr.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            input
+        });
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.app.ui(ui);
+    }
+}
+
+fn web_paste_harness(a: WordApp) -> (egui_kittest::Harness<'static, WebPasteShell>, craft::platform::clipboard::LateOffers) {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use craft::platform::clipboard::{Clipboard, EventClipboard, Flavor};
+
+    let frame_nr = Arc::new(AtomicU64::new(0));
+    let clock = Arc::clone(&frame_nr);
+    let event_clipboard = EventClipboard::new(move || clock.load(Ordering::Relaxed), |_: &[Flavor]| Ok(0));
+    let late = event_clipboard.late_offers();
+    let spec = move || crate::test_harness::install_spec().clipboard(Clipboard::new(event_clipboard));
+    let shell = WebPasteShell { app: a, frame_nr };
+    let mut h = crate::test_harness::builder_with(spec).with_size(egui::vec2(1440.0, 900.0)).build_eframe(|_| shell);
+    for _ in 0..4 {
+        h.step();
+    }
+    (h, late)
+}
+
+fn is_selected_bold(a: &mut WordApp, word: &str) -> bool {
+    a.run("select.text", json!({"text": word})).unwrap();
+    a.session.run("format.state", &json!({})).unwrap()["bold"].as_bool() == Some(true)
+}
+
+/// GEOAPP-1905: `egui::Event::Paste` carries plain text even when `EventClipboard` has no offer
+/// (fallback path for body paste and equation paste).
+#[test]
+fn web_paste_event_text_fallback_pastes_into_body_and_equation() {
+    let (mut h, _late) = web_paste_harness(app());
+    assert!(h.state().app.canvas.focused(&h.ctx));
+    h.input_mut().events.push(egui::Event::Paste("from email".into()));
+    h.step();
+    h.step();
+    assert_eq!(body_text(&h.state().app), "from email");
+
+    h.state_mut().app.run("insert.equation", json!({})).unwrap();
+    assert!(h.state().app.session.math.is_some());
+    h.input_mut().events.push(egui::Event::Paste("x+y".into()));
+    h.step();
+    let eq_text = h.state().app.session.doc.body.iter().filter_map(|b| b.as_para()).map(|p| p.objects.len()).sum::<usize>();
+    assert_eq!(eq_text, 1, "equation remains present after pasting into it");
+}
+
+/// GEOAPP-1905: copying from Gmail or Google Docs and pressing Cmd/Ctrl+V on web pastes once with
+/// HTML formatting intact, and external copies override an earlier internal WordCraft copy.
+#[test]
+fn web_paste_from_email_and_google_docs_preserves_rich_html_once() {
+    use craft::platform::clipboard::{Flavor, HTML};
+
+    let (mut h, late) = web_paste_harness(app());
+    assert!(h.state().app.canvas.focused(&h.ctx));
+
+    // 1. Copy internally inside WordCraft first.
+    h.state_mut().app.run("text.insert", json!({"text": "internal"})).unwrap();
+    h.state_mut().app.run("select.text", json!({"text": "internal"})).unwrap();
+    h.state_mut().app.run("edit.copy", json!({})).unwrap();
+    h.state_mut().app.run("select.all", json!({})).unwrap();
+    h.state_mut().app.run("text.delete", json!({})).unwrap();
+
+    // 2. Paste from Gmail (DOM paste offers text/plain + text/html alongside eframe's Event::Paste).
+    let gmail_plain = "Hi, important update";
+    let gmail_html = r#"<div dir="ltr">Hi, <b>important</b> update</div>"#;
+    late.offer(vec![Flavor::text(gmail_plain), Flavor::new(HTML, gmail_html.as_bytes().to_vec())]);
+    h.input_mut().events.push(egui::Event::Paste(gmail_plain.into()));
+    h.step();
+    h.step();
+    assert_eq!(body_text(&h.state().app), gmail_plain, "Gmail paste inserts once (not duplicated, not stale internal copy)");
+    assert!(is_selected_bold(&mut h.state_mut().app, "important"), "Gmail bold formatting kept");
+    assert!(!is_selected_bold(&mut h.state_mut().app, "update"), "Gmail plain text stays unbold");
+
+    // 3. Clear and paste from Google Docs (wrapped in <b style="font-weight:normal;">).
+    h.state_mut().app.run("select.all", json!({})).unwrap();
+    h.state_mut().app.run("text.delete", json!({})).unwrap();
+    let gdoc_plain = "Hello Google Doc";
+    let gdoc_html = r#"<meta charset="utf-8"><b style="font-weight:normal;" id="docs-internal-guid-abc"><p><span style="font-weight:400;">Hello </span><span style="font-weight:700;">Google Doc</span></p></b>"#;
+    late.offer(vec![Flavor::text(gdoc_plain), Flavor::new(HTML, gdoc_html.as_bytes().to_vec())]);
+    h.input_mut().events.push(egui::Event::Paste(gdoc_plain.into()));
+    h.step();
+    h.step();
+    assert_eq!(body_text(&h.state().app), gdoc_plain, "Google Docs paste inserts once");
+    assert!(is_selected_bold(&mut h.state_mut().app, "Google Doc"), "Google Docs bold span kept");
+    assert!(!is_selected_bold(&mut h.state_mut().app, "Hello"), "Google Docs normal-weight wrapper not treated as bold");
+}
+
+/// GEOAPP-1905: when Backstage is open, a browser paste event with rich `EventClipboard` flavors
+/// must not paste into the document behind it.
+#[test]
+fn web_paste_with_backstage_open_does_not_edit_document() {
+    use craft::platform::clipboard::{Flavor, HTML};
+
+    let (mut h, late) = web_paste_harness(app());
+    h.state_mut().app.ui.backstage = true;
+    h.step();
+    late.offer(vec![Flavor::text("ignored"), Flavor::new(HTML, b"<b>ignored</b>".to_vec())]);
+    h.input_mut().events.push(egui::Event::Paste("ignored".into()));
+    h.step();
+    h.step();
+    assert_eq!(body_text(&h.state().app), "");
+}
+
+/// GEOAPP-1905: clicking Paste or Keep Text Only on web (outside a DOM paste event) triggers
+/// `Services::read_clipboard` and executes the pending paste command once flavors arrive.
+#[test]
+fn web_menu_paste_uses_async_read_clipboard_and_respects_command_kind() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use craft::platform::clipboard::{Flavor, HTML};
+
+    let queued: Rc<RefCell<Option<Vec<Flavor>>>> = Rc::new(RefCell::new(None));
+    let (mut h, late) = web_paste_harness(app());
+    let late_cb = late.clone();
+    let queued_cb = Rc::clone(&queued);
+    h.state_mut().app.services.read_clipboard = Some(Box::new(move || {
+        if let Some(flavors) = queued_cb.borrow_mut().take() {
+            late_cb.offer(flavors);
+        }
+    }));
+
+    // Keep Text Only on a clean unbold paragraph: strips bold HTML formatting.
+    *queued.borrow_mut() = Some(vec![Flavor::text("plain only"), Flavor::new(HTML, b"<b>plain only</b>".to_vec())]);
+    let r = h.state_mut().app.run("edit.pasteText", json!({})).unwrap();
+    assert_eq!(r["pending"], "clipboard");
+    h.step();
+    h.step();
+    assert_eq!(body_text(&h.state().app), "plain only");
+    assert!(!is_selected_bold(&mut h.state_mut().app, "plain only"), "Keep Text Only drops bold");
+
+    // Home -> Paste: keeps HTML formatting.
+    h.state_mut().app.run("select.all", json!({})).unwrap();
+    h.state_mut().app.run("text.delete", json!({})).unwrap();
+    *queued.borrow_mut() = Some(vec![Flavor::text("bold email"), Flavor::new(HTML, b"<b>bold</b> email".to_vec())]);
+    let r = h.state_mut().app.run("edit.paste", json!({})).unwrap();
+    assert_eq!(r["pending"], "clipboard");
+    h.step();
+    h.step();
+    assert_eq!(body_text(&h.state().app), "bold email");
+    assert!(is_selected_bold(&mut h.state_mut().app, "bold"));
+    assert!(!is_selected_bold(&mut h.state_mut().app, "email"));
+    // Failed async read clears pending command so a later unsolicited paste runs ordinary edit.paste.
+    h.state_mut().app.run("select.all", json!({})).unwrap();
+    h.state_mut().app.run("text.delete", json!({})).unwrap();
+    let r = h.state_mut().app.run("edit.pasteText", json!({})).unwrap();
+    assert_eq!(r["pending"], "clipboard");
+    h.state_mut().app.clear_pending_paste();
+    late.offer(vec![Flavor::text("rich"), Flavor::new(HTML, b"<b>rich</b>".to_vec())]);
+    h.step();
+    h.step();
+    assert_eq!(body_text(&h.state().app), "rich");
+    assert!(is_selected_bold(&mut h.state_mut().app, "rich"), "cleared pending pasteText does not override later paste");
+}
+
+/// GEOAPP-1905 (H1): browser image pastes offer encoded `image/png` bytes (not `RGBA8`) on
+/// `EventClipboard`; ordinary paste inserts the picture and Paste Special offers it.
+#[test]
+fn web_paste_encoded_image_inserts_picture_and_supports_paste_special() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use craft::platform::clipboard::Flavor;
+
+    let (mut h, late) = web_paste_harness(app());
+    assert!(h.state().app.canvas.focused(&h.ctx));
+    assert_eq!(object_count(&mut h.state_mut().app), 0);
+
+    // 1. Ordinary web image paste (`image/png` offered via LateOffers).
+    let png = png_bytes([200, 30, 30, 255]);
+    late.offer(vec![Flavor::new("image/png", png.clone())]);
+    h.step();
+    h.step();
+    assert_eq!(object_count(&mut h.state_mut().app), 1, "encoded image/png paste inserts one picture");
+
+    // 2. Corrupted `image/png` bytes are refused without panicking or inserting a second picture.
+    late.offer(vec![Flavor::new("image/png", b"not a valid png".to_vec())]);
+    h.step();
+    h.step();
+    assert_eq!(object_count(&mut h.state_mut().app), 1, "damaged image/png is refused");
+
+    // 3. Browser "Copy Image" (`text/html: <img ...>` + `image/png`) inserts the bitmap on web too.
+    let end = h.state().app.session.sel.ordered().1;
+    h.state_mut().app.session.sel = wordcraft_engine::Selection::caret(end);
+    late.offer(vec![
+        Flavor::new(craft::platform::clipboard::HTML, b"<img src=\"https://example.test/pic.png\" alt=\"pic\">".to_vec()),
+        Flavor::new("image/png", png.clone()),
+    ]);
+    h.step();
+    h.step();
+    assert_eq!(object_count(&mut h.state_mut().app), 2, "browser Copy Image (HTML img + image/png) inserts picture");
+
+    // 4. Paste Special via async clipboard opens the dialog and inserts the encoded `image/png`.
+    let end = h.state().app.session.sel.ordered().1;
+    h.state_mut().app.session.sel = wordcraft_engine::Selection::caret(end);
+    let queued: Rc<RefCell<Option<Vec<Flavor>>>> = Rc::new(RefCell::new(Some(vec![Flavor::new("image/png", png.clone())])));
+    let late_cb = late.clone();
+    h.state_mut().app.services.read_clipboard = Some(Box::new(move || {
+        if let Some(flavors) = queued.borrow_mut().take() {
+            late_cb.offer(flavors);
+        }
+    }));
+    let r = h.state_mut().app.run("edit.pasteSpecial", json!({})).unwrap();
+    assert_eq!(r["pending"], "clipboard");
+    h.step();
+    h.step();
+    assert!(
+        h.state().app.dialog_host.open_dialogs().into_iter().any(|d| d.key.as_deref() == Some("pasteSpecial")),
+        "Paste Special dialog opens for encoded image/png"
+    );
+    h.input_mut().events.push(egui::Event::Key {
+        key: egui::Key::Enter,
+        physical_key: Some(egui::Key::Enter),
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.step();
+    h.step();
+    assert_eq!(object_count(&mut h.state_mut().app), 3, "submitting Paste Special inserts the encoded image/png");
+}
+
+/// GEOAPP-1905 (H2): an unfocused browser window (e.g. host page input focused in `data-host="page"`
+/// mode) must not accept `LateOffers` pastes into the WordCraft document.
+#[test]
+fn web_paste_ignored_when_window_is_unfocused() {
+    use craft::platform::clipboard::Flavor;
+
+    let (mut h, late) = web_paste_harness(app());
+    assert!(h.state().app.canvas.focused(&h.ctx));
+    h.input_mut().focused = false;
+    h.input_mut().events.push(egui::Event::WindowFocused(false));
+    h.step();
+
+    late.offer(vec![Flavor::text("typed in host input")]);
+    h.step();
+    h.step();
+    assert_eq!(body_text(&h.state().app), "", "unfocused window ignores late clipboard offer");
+
+    h.input_mut().focused = true;
+    h.input_mut().events.push(egui::Event::WindowFocused(true));
+    h.step();
+    late.offer(vec![Flavor::text("into document")]);
+    h.step();
+    h.step();
+    assert_eq!(body_text(&h.state().app), "into document", "refocused window accepts paste again");
+}
+
+/// GEOAPP-1905 (M1): on Web (`paste_event_follows_chord`), chords that do not fire a browser DOM
+/// `paste` event (`Mod+Alt+V` Paste Special, `Mod+Shift+Alt+V` Keep Text Only) still trigger
+/// `Services::read_clipboard`.
+#[test]
+fn web_paste_special_and_alt_shift_v_chords_trigger_async_clipboard() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use craft::platform::clipboard::{Flavor, HTML};
+
+    let queued: Rc<RefCell<Option<Vec<Flavor>>>> = Rc::new(RefCell::new(None));
+    let calls: Rc<std::cell::Cell<usize>> = Rc::new(std::cell::Cell::new(0));
+    let (mut h, late) = web_paste_harness(app());
+    h.state_mut().app.canvas.paste_event_follows_chord = true;
+    let late_cb = late.clone();
+    let queued_cb = Rc::clone(&queued);
+    let calls_cb = Rc::clone(&calls);
+    h.state_mut().app.services.read_clipboard = Some(Box::new(move || {
+        calls_cb.set(calls_cb.get() + 1);
+        if let Some(flavors) = queued_cb.borrow_mut().take() {
+            late_cb.offer(flavors);
+        }
+    }));
+
+    let mod_key = if cfg!(target_os = "macos") {
+        egui::Modifiers::MAC_CMD | egui::Modifiers::COMMAND
+    } else {
+        egui::Modifiers::CTRL | egui::Modifiers::COMMAND
+    };
+    let mod_alt_shift = mod_key | egui::Modifiers::ALT | egui::Modifiers::SHIFT;
+    *queued.borrow_mut() = Some(vec![Flavor::text("plain chord"), Flavor::new(HTML, b"<b>plain chord</b>".to_vec())]);
+    h.input_mut().events.push(egui::Event::ModifiersChanged(mod_alt_shift));
+    h.input_mut().events.push(egui::Event::Key {
+        key: egui::Key::V,
+        physical_key: Some(egui::Key::V),
+        pressed: true,
+        repeat: false,
+        modifiers: mod_alt_shift,
+    });
+    h.step();
+    h.input_mut().events.push(egui::Event::Key {
+        key: egui::Key::V,
+        physical_key: Some(egui::Key::V),
+        pressed: false,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.input_mut().events.push(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+    h.step();
+    h.step();
+    assert_eq!(calls.get(), 1, "Mod+Shift+Alt+V invokes async read_clipboard on web");
+    assert_eq!(body_text(&h.state().app), "plain chord");
+    assert!(!is_selected_bold(&mut h.state_mut().app, "plain chord"), "Mod+Shift+Alt+V strips rich HTML");
+
+    let mod_alt = mod_key | egui::Modifiers::ALT;
+    *queued.borrow_mut() = Some(vec![Flavor::text("special"), Flavor::new(HTML, b"<b>special</b>".to_vec())]);
+    h.input_mut().events.push(egui::Event::ModifiersChanged(mod_alt));
+    h.input_mut().events.push(egui::Event::Key {
+        key: egui::Key::V,
+        physical_key: Some(egui::Key::V),
+        pressed: true,
+        repeat: false,
+        modifiers: mod_alt,
+    });
+    h.step();
+    h.input_mut().events.push(egui::Event::Key {
+        key: egui::Key::V,
+        physical_key: Some(egui::Key::V),
+        pressed: false,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.input_mut().events.push(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+    h.step();
+    h.step();
+    assert_eq!(calls.get(), 2, "Mod+Alt+V invokes async read_clipboard on web");
+    assert!(
+        h.state().app.dialog_host.open_dialogs().into_iter().any(|d| d.key.as_deref() == Some("pasteSpecial")),
+        "Mod+Alt+V opens Paste Special dialog once async clipboard flavors arrive"
+    );
+}
+
+/// GEOAPP-1905 (M2): on Web (`paste_event_follows_chord`), pressing Mod+Shift+V with no copied
+/// formatting routes the paired browser paste event (same-frame or delayed) to `edit.pasteText`
+/// so rich HTML formatting is stripped and text is inserted once.
+#[test]
+fn web_mod_shift_v_without_copied_format_pastes_plain_text_not_rich_html() {
+    use craft::platform::clipboard::{Flavor, HTML};
+
+    let mod_shift = if cfg!(target_os = "macos") {
+        egui::Modifiers::MAC_CMD | egui::Modifiers::COMMAND | egui::Modifiers::SHIFT
+    } else {
+        egui::Modifiers::CTRL | egui::Modifiers::COMMAND | egui::Modifiers::SHIFT
+    };
+    for same_frame in [false, true] {
+        let (mut h, late) = web_paste_harness(app());
+        h.state_mut().app.canvas.paste_event_follows_chord = true;
+        assert!(h.state().app.session.copied_format.is_none() && h.state().app.session.painter.is_none());
+
+        let key_ev = egui::Event::Key { key: egui::Key::V, physical_key: Some(egui::Key::V), pressed: true, repeat: false, modifiers: mod_shift };
+        if same_frame {
+            late.offer(vec![Flavor::text("plain only"), Flavor::new(HTML, b"<b>plain only</b>".to_vec())]);
+            h.input_mut().events.push(egui::Event::ModifiersChanged(mod_shift));
+            h.input_mut().events.push(key_ev);
+            h.input_mut().events.push(egui::Event::Paste("plain only".into()));
+            h.step();
+            h.input_mut().events.push(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+            h.step();
+            h.step();
+        } else {
+            h.input_mut().events.push(egui::Event::ModifiersChanged(mod_shift));
+            h.input_mut().events.push(key_ev);
+            h.step();
+            h.input_mut().events.push(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+            h.step();
+            late.offer(vec![Flavor::text("plain only"), Flavor::new(HTML, b"<b>plain only</b>".to_vec())]);
+            h.input_mut().events.push(egui::Event::Paste("plain only".into()));
+            h.step();
+            h.step();
+        }
+        assert_eq!(body_text(&h.state().app), "plain only", "same_frame={same_frame}: Mod+Shift+V inserts once");
+        assert!(!is_selected_bold(&mut h.state_mut().app, "plain only"), "same_frame={same_frame}: Mod+Shift+V strips bold HTML");
+    }
+}
+
 /// A pending Change Picture replaces the selected image instead of inserting (#147).
 #[test]
 fn change_picture_replaces_instead_of_inserting() {

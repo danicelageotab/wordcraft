@@ -77,8 +77,9 @@ pub fn page_input(app: &mut WordApp, inputs: &[EditorInput], pass: &ToolPass, ct
         if ignored_paste(app, ctx, e) {
             continue;
         }
-        if is_key_input(e) || matches!(e, EditorInput::Text(_)) {
+        if (is_key_input(e) && !matches!(e, EditorInput::Edit(EditCommand::Paste))) || matches!(e, EditorInput::Text(_)) {
             app.canvas.ignore_next_paste = false;
+            app.canvas.paste_next_as_text = false;
             app.canvas.paste_wait_since = None;
         }
         if is_key_input(e) {
@@ -98,10 +99,11 @@ pub fn page_input(app: &mut WordApp, inputs: &[EditorInput], pass: &ToolPass, ct
             crate::crop::leave(app);
             continue;
         }
-        if drop_refused_replacement(app, e, &mut batch) || equation_input(app, ctx, pass, e, &mut batch) {
+        let paste_as_text = matches!(e, EditorInput::Edit(EditCommand::Paste)) && paired_paste_as_text(app, ctx);
+        if drop_refused_replacement(app, e, &mut batch) || (!paste_as_text && equation_input(app, ctx, pass, e, &mut batch)) {
             continue;
         }
-        handle_input(app, ctx, pass, e, &mut batch);
+        handle_input(app, ctx, pass, e, paste_as_text, &mut batch);
     }
     // A request refused during this pass leaves the platform's surrounding snapshot stale: the page asks the
     // framework for the interrupt itself, in the pass of the commit's receipt, so the commit keeps its input-method
@@ -119,7 +121,7 @@ const PASTE_WAIT: f64 = 1.0;
 /// queued paste is handled in `page_input` (after `craft` extracts `Event::Paste` into
 /// `EditorInput::Edit(EditCommand::Paste)`) and non-paste key commands clear it in `run_fired`.
 pub(crate) fn tick_paste_wait(app: &mut WordApp, ctx: &egui::Context) {
-    if !app.canvas.ignore_next_paste {
+    if !app.canvas.ignore_next_paste && !app.canvas.paste_next_as_text {
         app.canvas.paste_wait_since = None;
         return;
     }
@@ -129,11 +131,12 @@ pub(crate) fn tick_paste_wait(app: &mut WordApp, ctx: &egui::Context) {
     });
     if clear || app.canvas.paste_wait_since.is_some_and(|t| now - t > PASTE_WAIT) {
         app.canvas.ignore_next_paste = false;
+        app.canvas.paste_next_as_text = false;
         app.canvas.paste_wait_since = None;
     }
 }
 
-fn mod_shift_v_pressed_this_frame(ctx: &egui::Context) -> bool {
+pub(crate) fn mod_shift_v_pressed_this_frame(ctx: &egui::Context) -> bool {
     let mac = craft::ui::runtime::windows::os_of(ctx) == craft::host::target::Os::Mac;
     let chord_pressed = ctx.input(|i| {
         i.events.iter().any(|ev| {
@@ -154,6 +157,9 @@ fn ignored_paste(app: &mut WordApp, ctx: &egui::Context, e: &EditorInput) -> boo
     if !matches!(e, EditorInput::Edit(EditCommand::Paste)) {
         return false;
     }
+    if app.canvas.paste_event_consumed_same_frame {
+        return true;
+    }
     if std::mem::take(&mut app.canvas.ignore_next_paste) {
         app.canvas.paste_wait_since = None;
         return true;
@@ -161,6 +167,25 @@ fn ignored_paste(app: &mut WordApp, ctx: &egui::Context, e: &EditorInput) -> boo
     if app.canvas.paste_event_follows_chord
         && !app.canvas.paste_event_consumed_same_frame
         && (app.session.painter.is_some() || app.session.copied_format.is_some())
+        && mod_shift_v_pressed_this_frame(ctx)
+    {
+        app.canvas.paste_event_consumed_same_frame = true;
+        return true;
+    }
+    false
+}
+
+/// The browser's paste event paired with Mod+Shift+V when no formatting was copied: route it to
+/// `edit.pasteText` so rich HTML on `EventClipboard` is stripped.
+fn paired_paste_as_text(app: &mut WordApp, ctx: &egui::Context) -> bool {
+    if std::mem::take(&mut app.canvas.paste_next_as_text) {
+        app.canvas.paste_wait_since = None;
+        return true;
+    }
+    if app.canvas.paste_event_follows_chord
+        && !app.canvas.paste_event_consumed_same_frame
+        && app.session.painter.is_none()
+        && app.session.copied_format.is_none()
         && mod_shift_v_pressed_this_frame(ctx)
     {
         app.canvas.paste_event_consumed_same_frame = true;
@@ -334,7 +359,13 @@ fn equation_input(app: &mut WordApp, ctx: &egui::Context, pass: &ToolPass, e: &E
             true
         }
         EditorInput::Edit(EditCommand::Paste) => {
-            if let Ok(Some(t)) = ClipboardHandle::of(ctx).read_text()
+            let text = ClipboardHandle::of(ctx)
+                .read_text()
+                .ok()
+                .flatten()
+                .filter(|t| !t.is_empty())
+                .or_else(|| pass.pasted.as_deref().filter(|t| !t.is_empty()).map(str::to_owned));
+            if let Some(t) = text
                 && app.run("equation.type", json!({"text": t})).is_err()
             {
                 app.canvas.ime_interrupt_now = true;
@@ -518,7 +549,7 @@ fn move_key(mv: NavMove) -> Option<Key> {
 }
 
 /// Everything else: typed text, IME, clipboard and keys.
-fn handle_input(app: &mut WordApp, ctx: &egui::Context, pass: &ToolPass, e: &EditorInput, b: &mut Batch) {
+fn handle_input(app: &mut WordApp, ctx: &egui::Context, pass: &ToolPass, e: &EditorInput, paste_as_text: bool, b: &mut Batch) {
     match e {
         EditorInput::Text(t) => {
             if std::mem::take(&mut b.committing) {
@@ -598,7 +629,7 @@ fn handle_input(app: &mut WordApp, ctx: &egui::Context, pass: &ToolPass, e: &Edi
             }
         }
         EditorInput::Cancel => cancel(app, ctx),
-        EditorInput::Edit(cmd) => edit_command(app, ctx, *cmd),
+        EditorInput::Edit(cmd) => edit_command(app, ctx, *cmd, pass.pasted.as_deref(), paste_as_text),
         _ => {}
     }
 }
@@ -615,7 +646,7 @@ fn move_input(app: &mut WordApp, mv: NavMove, m: MoveMods) {
     }
 }
 
-fn edit_command(app: &mut WordApp, ctx: &egui::Context, cmd: EditCommand) {
+fn edit_command(app: &mut WordApp, ctx: &egui::Context, cmd: EditCommand, pasted: Option<&str>, paste_as_text: bool) {
     match cmd {
         // The chord runs only what the greyed button would (`command_enabled`): with nothing selected, and for Cut
         // also where protection or Markdown Source greys the button, it does nothing, silently, rather than put
@@ -633,7 +664,8 @@ fn edit_command(app: &mut WordApp, ctx: &egui::Context, cmd: EditCommand) {
             }
         }
         EditCommand::Paste => {
-            let _ = app.run("edit.paste", json!({}));
+            let id = if paste_as_text { "edit.pasteText" } else { "edit.paste" };
+            let _ = app.run_with_pasted(id, json!({}), pasted, pasted.is_none());
         }
         EditCommand::SelectAll => {
             let _ = app.run("select.all", json!({}));
@@ -827,7 +859,7 @@ mod tests {
         assert!(app.session.sel.is_collapsed());
         let ctx = egui::Context::default();
         for cmd in [EditCommand::Copy, EditCommand::Cut] {
-            edit_command(&mut app, &ctx, cmd);
+            edit_command(&mut app, &ctx, cmd, None, false);
             assert!(app.status.is_none(), "{cmd:?}: nothing selected, nothing said");
             assert_eq!(app.session.doc.plain_text(wordcraft_doc::StoryRef::Body), "Kilns fire clay", "{cmd:?}: the text is untouched");
         }

@@ -172,6 +172,11 @@ impl WordApp {
             // The current command's origin, set and cleared around it.
             ime_origin: _,
             user_origin: _,
+            event_paste_text: _,
+            paste_event_this_frame: _,
+            from_key_paste: _,
+            pending_paste_command: _,
+            paste_arrived_handled: _,
             native_scale: _,
             software_drawing: _,
             auto_scale_limit: _,

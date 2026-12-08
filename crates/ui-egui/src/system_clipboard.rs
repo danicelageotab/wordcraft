@@ -18,9 +18,9 @@ use wordcraft_engine::cmd::paste::{MAX_PASTE_BYTES, MAX_PICTURE_BYTES};
 use crate::{WordApp, paste_picture};
 
 /// Longest side of a copied picture, in pixels.
-const MAX_SIDE: usize = 16_000;
+pub(crate) const MAX_SIDE: usize = 16_000;
 /// Most pixels in a copied picture (200 MB of RGBA).
-const MAX_PIXELS: usize = 50_000_000;
+pub(crate) const MAX_PIXELS: usize = 50_000_000;
 
 /// The commands that paste the clipboard.
 pub(crate) fn is_paste(id: &str) -> bool {
@@ -146,7 +146,12 @@ pub(crate) fn fill(app: &mut WordApp, id: &str, params: &mut Value) -> PasteFill
     let owned = app.session.clipboard.is_some() && o.get("privateClipboard").and_then(Value::as_bool) == Some(true);
     let ordinary = id == "edit.paste" && !explicit && !owned;
     if !o.contains_key("text")
-        && let Some(text) = clip.read_text().ok().flatten().filter(|t| !t.is_empty())
+        && let Some(text) = clip
+            .read_text()
+            .ok()
+            .flatten()
+            .filter(|t| !t.is_empty())
+            .or_else(|| app.event_paste_text.as_deref().filter(|t| !t.is_empty()).map(str::to_owned))
     {
         if ordinary
             && app.session.math.is_none()
@@ -160,6 +165,13 @@ pub(crate) fn fill(app: &mut WordApp, id: &str, params: &mut Value) -> PasteFill
     // Keep Text Only needs nothing more; a caller that passed formats of its own (an agent, Paste
     // Special's OK) has them already.
     if id == "edit.pasteText" || ["html", "rtf", "picture"].iter().any(|k| o.contains_key(*k)) {
+        if !explicit
+            && !owned
+            && !o.contains_key("text")
+            && let Some(handled) = request_async_clipboard(app, id, &clip)
+        {
+            return handled;
+        }
         return PasteFill::Continue;
     }
     if let Some(html) = read_markup(&clip, HTML) {
@@ -172,7 +184,13 @@ pub(crate) fn fill(app: &mut WordApp, id: &str, params: &mut Value) -> PasteFill
         let text = o.get("text").and_then(Value::as_str);
         let html = o.get("html").and_then(Value::as_str);
         if text.is_none() && html.is_none() && !o.contains_key("rtf") {
-            return paste_picture::paste(app, true).map_or(PasteFill::Continue, PasteFill::Handled);
+            if let Some(r) = paste_picture::paste(app, true) {
+                return PasteFill::Handled(r);
+            }
+            if let Some(handled) = request_async_clipboard(app, id, &clip) {
+                return handled;
+            }
+            return PasteFill::Continue;
         }
         if text.is_none()
             && app.session.math.is_none()
@@ -181,13 +199,12 @@ pub(crate) fn fill(app: &mut WordApp, id: &str, params: &mut Value) -> PasteFill
             return PasteFill::Handled(r);
         }
         if app.session.math.is_none()
-            && !cfg!(target_arch = "wasm32")
             && html.is_some_and(|html| single_image_offer(html, text))
             && let Ok(Some(png)) = paste_picture::bitmap_png(&clip)
         {
             return PasteFill::Handled(paste_picture::insert_bitmap(app, &png));
         }
-        if text.is_none() && app.session.math.is_none() && !cfg!(target_arch = "wasm32") {
+        if text.is_none() && app.session.math.is_none() {
             return PasteFill::BitmapIfEmpty;
         }
     }
@@ -204,7 +221,29 @@ pub(crate) fn fill(app: &mut WordApp, id: &str, params: &mut Value) -> PasteFill
             o.insert("picture".into(), Value::String(data));
         }
     }
+    if !explicit
+        && !owned
+        && !o.contains_key("text")
+        && !o.contains_key("html")
+        && !o.contains_key("rtf")
+        && !o.contains_key("picture")
+        && let Some(handled) = request_async_clipboard(app, id, &clip)
+    {
+        return handled;
+    }
     PasteFill::Continue
+}
+
+/// Web: a Paste button or menu item runs outside a browser `paste` event, so `EventClipboard`
+/// holds nothing yet. Ask the browser's async Clipboard API and re-run `id` once the offer arrives.
+fn request_async_clipboard(app: &mut WordApp, id: &str, clip: &ClipboardHandle) -> Option<PasteFill> {
+    if clip.arrived() || (app.from_key_paste && app.canvas.paste_event_follows_chord) {
+        return None;
+    }
+    let read = app.services.read_clipboard.as_ref()?;
+    app.pending_paste_command = Some(id.to_string());
+    read();
+    Some(PasteFill::Handled(Ok(serde_json::json!({"pending": "clipboard"}))))
 }
 
 /// Return whether the command result `r` contains any copied payload (text, HTML, RTF, or MathML).

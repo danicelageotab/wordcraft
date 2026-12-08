@@ -269,7 +269,10 @@ pub struct CanvasState {
     /// that follows is the same keystroke and pastes nothing (#5616). Any other key press, pointer
     /// press, focus change, or wait past `PASTE_WAIT` clears it.
     pub(crate) ignore_next_paste: bool,
-    /// Input time (seconds) when `ignore_next_paste` was armed.
+    /// On the web, Mod+Shift+V without copied formatting asked for Keep Text Only: route the
+    /// paired browser paste event to `edit.pasteText` instead of `edit.paste`.
+    pub(crate) paste_next_as_text: bool,
+    /// Input time (seconds) when `ignore_next_paste` or `paste_next_as_text` was armed.
     pub(crate) paste_wait_since: Option<f64>,
     /// Whether the platform sends a paste event after Mod+Shift+V's key (true on the web).
     pub(crate) paste_event_follows_chord: bool,
@@ -490,6 +493,7 @@ impl Default for CanvasState {
             table_preview_layout: None,
             doc_snapshot: None,
             ignore_next_paste: false,
+            paste_next_as_text: false,
             paste_wait_since: None,
             paste_event_follows_chord: cfg!(target_arch = "wasm32"),
             paste_event_consumed_same_frame: false,

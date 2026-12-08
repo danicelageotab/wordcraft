@@ -158,13 +158,9 @@ pub fn show(app: &mut WordApp, ui: &mut Ui) -> RibbonOutput<String> {
     let (collapse_label, collapse_icon) =
         if collapsed_now { (tl!("Show the Ribbon"), "chevronDown") } else { (tl!("Collapse the Ribbon"), "chevronUp") };
     let ends = [
-        // The strip lays these out start to end, so Share, the old strip's outermost button, comes last. Collapse,
-        // Comments and Editing are plain (ghost) buttons, as in v0.18.1; Share is a filled accent button.
-        StripEnd::command(
-            collapse_label.to_string(),
-            IconSpec::svg(IconId::new(collapse_icon)),
-            CommandRef::with_params("ui.collapseRibbon", json!({"value": !collapsed_now})),
-        ),
+        // The strip lays these out start to end and shortens them last to first on narrow widths, so Collapse sits
+        // outermost and drops its label to a chevron before Share, Editing or Comments shrink. Comments, Editing and
+        // Collapse are plain (ghost) buttons, as in v0.18.1; Share is a filled accent button.
         StripEnd::command(tl!("Comments").to_string(), IconSpec::svg(IconId::new("comment")), CommandRef::new("view.commentsPane")),
         StripEnd::menu(editing_label.to_string(), IconSpec::svg(IconId::new("wordcraft.pencil")), &modes),
         StripEnd::command(
@@ -173,6 +169,7 @@ pub fn show(app: &mut WordApp, ui: &mut Ui) -> RibbonOutput<String> {
             CommandRef::with_params("ui.backstage", json!({"value": true, "page": "export"})),
         )
         .variant(Variant::PRIMARY),
+        StripEnd::command(collapse_label.to_string(), IconSpec::svg(IconId::new(collapse_icon)), CommandRef::new("ui.collapseRibbon")),
     ];
     // The context menu's body captures these, never `app`, which the row body borrows.
     let qat: Vec<String> = app.session.ribbon.qat().into_iter().map(str::to_string).collect();

@@ -18,7 +18,8 @@ fn row(ui: &mut Ui, label: &str, id: &str, params: Value) {
 
 /// The rows of a ribbon control's context menu: put its command on (or take it off) the Quick Access Toolbar, then the
 /// customize rows (#379) and Collapse the Ribbon (Show the Ribbon while `collapsed`). `qat` holds the toolbar's
-/// command ids and `qat_shown` whether the toolbar is visible. A request with no command gets the customize rows alone.
+/// command ids and `qat_shown` whether the toolbar is visible. A request with no command omits the Quick Access
+/// Toolbar membership row.
 pub(crate) fn rows(ui: &mut Ui, req: &RibbonMenuRequest, qat: &[String], qat_shown: bool, collapsed: bool) {
     if let Some(command) = &req.command {
         let id = command.id.as_str();
@@ -32,7 +33,7 @@ pub(crate) fn rows(ui: &mut Ui, req: &RibbonMenuRequest, qat: &[String], qat_sho
     customize_rows(ui, qat_shown);
     Divider::horizontal().show(ui);
     let label = if collapsed { tl!("Show the Ribbon") } else { tl!("Collapse the Ribbon") };
-    row(ui, label, "ui.collapseRibbon", json!({"value": !collapsed}));
+    row(ui, label, "ui.collapseRibbon", json!({}));
 }
 
 /// The rows of a command's context menu from the app's state: the title bar's Quick Access Toolbar uses it.

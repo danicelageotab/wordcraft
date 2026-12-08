@@ -374,6 +374,131 @@ fn the_strip_button_collapses_and_shows_the_ribbon() {
     assert!(groups(&h), "with its groups");
 }
 
+/// GEOAPP-1999: `ui.collapseRibbon` sets `true`/`false` idempotently, toggles on `{}`, rejects non-bool `value`
+/// without mutating state, and never dirties the document or pushes an undo entry.
+#[test]
+fn ui_collapse_ribbon_command_sets_toggles_validates_and_stays_clean() {
+    let mut app = WordApp::new(Session::new(wordcraft_doc::Document::from_text("Text")), crate::Services::default());
+    assert!(!app.ui.ribbon_collapsed);
+    assert!(!app.session.dirty && !app.session.can_undo());
+
+    // Explicit true / false are idempotent.
+    assert_eq!(app.run("ui.collapseRibbon", json!({"value": true})).unwrap(), json!({"collapsed": true}));
+    assert!(app.ui.ribbon_collapsed);
+    assert_eq!(app.run("ui.collapseRibbon", json!({"value": true})).unwrap(), json!({"collapsed": true}));
+    assert!(app.ui.ribbon_collapsed);
+    assert_eq!(app.run("ui.collapseRibbon", json!({"value": false})).unwrap(), json!({"collapsed": false}));
+    assert!(!app.ui.ribbon_collapsed);
+    assert_eq!(app.run("ui.collapseRibbon", json!({"value": false})).unwrap(), json!({"collapsed": false}));
+    assert!(!app.ui.ribbon_collapsed);
+
+    // Empty params toggle.
+    assert_eq!(app.run("ui.collapseRibbon", json!({})).unwrap(), json!({"collapsed": true}));
+    assert!(app.ui.ribbon_collapsed);
+    assert_eq!(app.run("ui.collapseRibbon", json!({})).unwrap(), json!({"collapsed": false}));
+    assert!(!app.ui.ribbon_collapsed);
+
+    // Invalid non-bool `value` returns Err without mutating either collapsed state.
+    for bad in [json!({"value": "yes"}), json!({"value": 1}), json!({"value": null}), json!({"value": []})] {
+        assert!(app.run("ui.collapseRibbon", bad.clone()).is_err(), "expected Err for {bad}");
+        assert!(!app.ui.ribbon_collapsed, "state unchanged on Err for {bad}");
+    }
+    app.run("ui.collapseRibbon", json!({"value": true})).unwrap();
+    for bad in [json!({"value": "no"}), json!({"value": 0}), json!({"value": null}), json!({"value": {}})] {
+        assert!(app.run("ui.collapseRibbon", bad.clone()).is_err(), "expected Err for {bad}");
+        assert!(app.ui.ribbon_collapsed, "collapsed state unchanged on Err for {bad}");
+    }
+
+    // Never pollutes dirty flag or undo history.
+    assert!(!app.session.dirty, "ui.collapseRibbon must not mark document dirty");
+    assert!(!app.session.can_undo(), "ui.collapseRibbon must not push undo steps");
+}
+
+/// Right-click at `at` through the real frame and let menus settle.
+fn secondary_click(h: &mut Harness, at: egui::Pos2) {
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Secondary, pressed, modifiers: Default::default() });
+        h.step();
+    }
+    crate::test_harness::frames(h, 3);
+}
+
+/// GEOAPP-1999: the ribbon's right-click menu collapses and expands the ribbon, shows the Ctrl+F1 / ⌘⌥R shortcut
+/// hint, and leaves the Home › Styles gallery's own right-click menu unaffected.
+#[test]
+fn ribbon_context_menu_collapses_expands_shows_shortcut_and_keeps_styles_menu() {
+    use egui::accesskit::Role;
+    let app = WordApp::new(Session::new(wordcraft_doc::Document::from_text("Text")), crate::Services::default());
+    let mut h = app_harness(app, vec2(1920.0, 900.0));
+    let groups = |h: &Harness| h.query(By::new().role(Role::Group).label(tl!("Clipboard"))).is_some();
+    let tabs = |h: &Harness| h.query(By::new().role(Role::Tab).label(tl!("Insert"))).is_some();
+    let expected_spoken = if cfg!(target_os = "macos") { "Option+Cmd+R" } else { "Ctrl+F1" };
+
+    // Right-clicking a ribbon button opens the ribbon context menu with Collapse the Ribbon + shortcut hint.
+    let bold_at = h.get_by_role_and_label(Role::Button, tl!("Bold")).rect().center();
+    secondary_click(&mut h, bold_at);
+    let collapse_row = h.query(menu_row(tl!("Collapse the Ribbon"))).expect("Collapse the Ribbon menu item");
+    assert_eq!(
+        collapse_row.accesskit_node().data().keyboard_shortcut(),
+        Some(expected_spoken),
+        "Collapse the Ribbon menu row should advertise {expected_spoken}"
+    );
+    click_row(&mut h, tl!("Collapse the Ribbon"));
+    assert!(h.state().ui.ribbon_collapsed, "context menu collapses the ribbon");
+    assert!(!groups(&h) && tabs(&h), "groups hide and tabs remain");
+
+    // While collapsed, right-clicking a tab re-opens the ribbon context menu with Show the Ribbon + shortcut hint.
+    let home_tab_at = h.get_by_role_and_label(Role::Tab, tl!("Home")).rect().center();
+    secondary_click(&mut h, home_tab_at);
+    let show_row = h.query(menu_row(tl!("Show the Ribbon"))).expect("Show the Ribbon menu item");
+    assert_eq!(
+        show_row.accesskit_node().data().keyboard_shortcut(),
+        Some(expected_spoken),
+        "Show the Ribbon menu row should advertise {expected_spoken}"
+    );
+    click_row(&mut h, tl!("Show the Ribbon"));
+    assert!(!h.state().ui.ribbon_collapsed, "context menu expands the ribbon again");
+    assert!(groups(&h), "groups return");
+
+    // Right-clicking a Styles gallery tile still opens the tile's own menu (Modify… / Update to Match), not the ribbon menu.
+    let style_tile_at = h.get_by_role_and_label(Role::RadioButton, "Heading 1").rect().center();
+    secondary_click(&mut h, style_tile_at);
+    assert!(h.query(menu_row(tl!("Modify…"))).is_some(), "Styles tile menu shows Modify…");
+    assert!(h.query(menu_row(tl!("Collapse the Ribbon"))).is_none(), "Styles tile menu must not show Collapse the Ribbon");
+    assert!(h.query(menu_row(tl!("Customize the Ribbon…"))).is_none(), "Styles tile menu must not show Customize the Ribbon…");
+}
+
+/// GEOAPP-1999: Collapse the Ribbon sits outermost on the tab strip so narrow widths shorten it to an icon before
+/// shrinking Share, Editing, or Comments.
+#[test]
+fn collapse_ribbon_strip_button_shrinks_before_share_editing_comments() {
+    use egui::accesskit::Role;
+    let check = |h: &Harness, label: &str| {
+        let rect = |name: &str| h.get_by_role_and_label(Role::Button, name).rect();
+        let comments = rect(tl!("Comments"));
+        let editing = rect(tl!("Editing"));
+        let share = rect(tl!("Share"));
+        let collapse = rect(tl!("Collapse the Ribbon"));
+        assert!(
+            comments.min.x < editing.min.x && editing.min.x < share.min.x && share.min.x < collapse.min.x,
+            "{label}: LTR end order should be Comments < Editing < Share < Collapse: {comments:?} {editing:?} {share:?} {collapse:?}"
+        );
+        assert!(share.width() > 40.0, "{label}: Share keeps its label: {share:?}");
+        assert!(editing.width() > 40.0, "{label}: Editing keeps its label: {editing:?}");
+        assert!(comments.width() > 40.0, "{label}: Comments keeps its label: {comments:?}");
+        assert!(collapse.width() < 40.0, "{label}: Collapse shrinks to a chevron icon first: {collapse:?}");
+    };
+
+    let app = WordApp::new(Session::new(wordcraft_doc::Document::from_text("Text")), crate::Services::default());
+    let h = app_harness(app, vec2(1180.0, 900.0));
+    check(&h, "1180pt");
+
+    let mut app_ctx = WordApp::new(Session::new(wordcraft_doc::Document::new()), crate::Services::default());
+    app_ctx.run("insert.picture", json!({"data": png_data()})).unwrap();
+    let h_ctx = app_harness(app_ctx, vec2(1280.0, 900.0));
+    check(&h_ctx, "1280pt+contextual");
+}
+
 /// Each contextual tab shows on the tab strip while its object is selected and leaves with the
 /// selection.
 #[test]

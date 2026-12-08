@@ -21464,3 +21464,71 @@ fn top_and_bottom_float_in_cell_keeps_cache_hits_on_shift() {
     assert!(y_after > y_before + 10.0, "cell paragraphs below shifted down ({y_before} -> {y_after})");
     assert_eq!(c.misses, misses + 1, "only the edited cell paragraph should miss the cache");
 }
+
+#[test]
+fn list_label_hit_testing_and_selection_rects() {
+    crate::test_fonts();
+    let mut d = Document::from_text("First\nSecond\nPlain");
+    let num = Arc::make_mut(&mut d.numbering).try_add_list(wordcraft_doc::ListKind::Numbered).unwrap();
+    for i in [0usize, 1] {
+        let p = d.para_mut(StoryRef::Body, &Path::top(i)).unwrap();
+        p.props.numbering = Some(wordcraft_doc::props::NumRef { num, level: 0 });
+        p.touch();
+    }
+    let mut c = LayoutCache::new();
+    let l = layout(&d, &mut c, &LayoutOptions::default());
+    let rects = l.list_label_rects(StoryRef::Body, num, 0);
+    assert_eq!(rects.len(), 2, "both numbered items yield label rects");
+    let (p0, r0) = rects[0];
+    let (p1, r1) = rects[1];
+    let hit0 = l.list_label_at(p0, r0.x + r0.w / 2.0, r0.y + r0.h / 2.0, StoryRef::Body).expect("hit first label");
+    assert_eq!(hit0, crate::ListLabelHit { story: StoryRef::Body, path: Path::top(0), num, level: 0 });
+    let hit1 = l.list_label_at(p1, r1.x + r1.w / 2.0, r1.y + r1.h / 2.0, StoryRef::Body).expect("hit second label");
+    assert_eq!(hit1, crate::ListLabelHit { story: StoryRef::Body, path: Path::top(1), num, level: 0 });
+    // Clicking well into the paragraph text does not hit the list label.
+    assert!(l.list_label_at(p0, r0.x + r0.w + 40.0, r0.y + r0.h / 2.0, StoryRef::Body).is_none());
+    // The unnumbered third paragraph has no label hit.
+    let c2 = l.caret(&Pos::body(2, 0)).unwrap();
+    assert!(l.list_label_at(c2.page, c2.x - 10.0, c2.top + c2.height / 2.0, StoryRef::Body).is_none());
+}
+
+#[test]
+fn list_label_renders_bold_color_underline_and_strike() {
+    crate::test_fonts();
+    use wordcraft_doc::props::{TextColor, Underline};
+    let mut d = Document::from_text("Item");
+    let num = Arc::make_mut(&mut d.numbering).try_add_list(wordcraft_doc::ListKind::Numbered).unwrap();
+    let aid = d.numbering.num(num).unwrap().abstract_id;
+    {
+        let abs = Arc::make_mut(&mut d.numbering).abstracts.iter_mut().find(|a| a.id == aid).unwrap();
+        let chr = &mut abs.levels[0].chr;
+        chr.bold = Some(true);
+        chr.underline = Some(Underline::Single);
+        chr.strike = Some(true);
+        chr.color = Some(TextColor::Rgb(Rgb(0xC0, 0x00, 0x00)));
+    }
+    let p = d.para_mut(StoryRef::Body, &Path::top(0)).unwrap();
+    p.props.numbering = Some(wordcraft_doc::props::NumRef { num, level: 0 });
+    p.touch();
+    let mut c = LayoutCache::new();
+    let l = layout(&d, &mut c, &LayoutOptions::default());
+    let rects = l.list_label_rects(StoryRef::Body, num, 0);
+    assert_eq!(rects.len(), 1);
+    let (_, lr) = rects[0];
+    let layers = crate::display::page_layers(&d, &l.pages[0], &crate::display::DisplayOptions::default());
+    let items: Vec<_> = layers.iter().flat_map(|(_, draw)| draw.iter()).collect();
+    let label_glyphs =
+        items.iter().any(|item| matches!(item, crate::display::Draw::Glyphs { text, color, .. } if text == "1." && *color == Rgb(0xC0, 0x00, 0x00)));
+    assert!(label_glyphs, "colored label glyphs drawn");
+    let lines: Vec<_> = items
+        .iter()
+        .filter_map(|item| match item {
+            crate::display::Draw::Line { x0, y0, x1, color, .. } if (*x0 - lr.x).abs() < 1.0 && (*x1 - (lr.x + lr.w)).abs() < 1.0 => {
+                Some((*y0, *color))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(lines.len(), 2, "both underline and strikethrough lines drawn for the label");
+    assert!(lines.iter().all(|(_, col)| *col == Rgb(0xC0, 0x00, 0x00)));
+}

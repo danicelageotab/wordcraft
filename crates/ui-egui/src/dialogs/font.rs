@@ -89,30 +89,58 @@ pub(crate) struct FontForm {
     shown_as_ea: Option<String>,
 }
 
+/// List-label formatting passed into the Font dialog from Define New Bullet or Define New Number Format.
+pub(crate) struct ListFontSpec {
+    pub font: String,
+    pub size: String,
+    pub bold: bool,
+    pub italic: bool,
+    pub underline: bool,
+    pub strike: bool,
+    pub color: String,
+}
+
 /// What opens the Font dialog over another dialog.
 pub(crate) struct FontRequest {
-    bullet: Option<DefineBulletForm>,
+    list_label: Option<ListFontSpec>,
 }
 
 impl FontRequest {
     /// Font… of Define New Bullet: the dialog opens on the bullet's font, size, bold, italic and colour.
     pub(crate) fn bullet(form: DefineBulletForm) -> FontRequest {
-        FontRequest { bullet: Some(form) }
+        FontRequest {
+            list_label: Some(ListFontSpec {
+                font: form.font,
+                size: form.size,
+                bold: form.bold,
+                italic: form.italic,
+                underline: false,
+                strike: false,
+                color: form.color,
+            }),
+        }
+    }
+
+    /// Font… of Define New Number Format: opens on the number's font, size, bold, italic, underline, strike and colour.
+    pub(crate) fn list_label(spec: ListFontSpec) -> FontRequest {
+        FontRequest { list_label: Some(spec) }
     }
 
     /// The form the request opens with.
     // PLAN: dialogs-w13's `Asks::Font` opening calls `req.into_form(app)`: a bullet's form cannot be built without the app.
     pub(crate) fn into_form(self, app: &mut WordApp) -> FontForm {
         let mut form = FontForm::read(app);
-        if let Some(bullet) = self.bullet {
-            if !bullet.font.is_empty() {
-                form.font = app.previews.font_shown(&bullet.font);
+        if let Some(spec) = self.list_label {
+            if !spec.font.is_empty() {
+                form.font = app.previews.font_shown(&spec.font);
                 form.font_was = form.font.clone();
             }
-            form.size = bullet.size.trim().parse::<f64>().ok();
-            form.bold = bullet.bold;
-            form.italic = bullet.italic;
-            form.color = bullet.color;
+            form.size = spec.size.trim().parse::<f64>().ok();
+            form.bold = spec.bold;
+            form.italic = spec.italic;
+            form.underline = spec.underline;
+            form.strike = spec.strike;
+            form.color = spec.color;
             form.for_bullet = true;
             form.start = form.props();
         }

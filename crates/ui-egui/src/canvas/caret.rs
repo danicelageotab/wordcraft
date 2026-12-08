@@ -122,7 +122,7 @@ fn place(app: &WordApp, doc: &DocLayout, pages: &[PlacedPage]) -> Option<Placeme
         left: x,
         bottom: y1,
         in_equation: false,
-        collapsed: sel.is_collapsed(),
+        collapsed: sel.is_collapsed() && app.session.list_label_selection().is_none(),
         typing,
     })
 }

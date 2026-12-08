@@ -1811,6 +1811,7 @@ fn every_dialog_name_opens_its_dialog_or_none() {
         "markEntry",
         "insertMergeField",
         "defineBullet",
+        "defineNumber",
         "customProperties",
         "recipientList",
         "newRecipientList",

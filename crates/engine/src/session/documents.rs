@@ -13,7 +13,9 @@ use wordcraft_doc::props::CharProps;
 use wordcraft_doc::{Document, Pos, StoryRef};
 use wordcraft_layout::LayoutCache;
 
-use super::{ColumnBlock, FindState, LayoutSlots, MathEdit, Selection, Session, TypedWord, Undo, ViewState, Widened, doc_bib_style};
+use super::{
+    ColumnBlock, FindState, LayoutSlots, ListLabelSelection, MathEdit, Selection, Session, TypedWord, Undo, ViewState, Widened, doc_bib_style,
+};
 use crate::CmdError;
 
 /// Document ids are unique in the process, so an id an agent or a window holds never names
@@ -86,6 +88,7 @@ pub struct DocState {
     pub(super) column: Option<ColumnBlock>,
     pub(super) column_mode: bool,
     pub(super) widened: Option<Widened>,
+    pub(super) list_label: Option<ListLabelSelection>,
     pub(super) edit_marks: Vec<Pos>,
     pub(super) go_back_step: usize,
 }
@@ -143,6 +146,7 @@ impl DocState {
             column: None,
             column_mode: false,
             widened: None,
+            list_label: None,
             edit_marks: Vec::new(),
             go_back_step: 0,
         }
@@ -247,6 +251,7 @@ impl Session {
             column: _,
             column_mode: _,
             widened: _,
+            list_label: _,
             edit_marks: _,
             go_back_step: _,
             // Shared by every open document.
@@ -352,6 +357,7 @@ impl Session {
             column,
             column_mode,
             widened,
+            list_label,
             edit_marks,
             go_back_step,
         } = d;
@@ -402,6 +408,7 @@ impl Session {
         swap(&mut self.column, column);
         swap(&mut self.column_mode, column_mode);
         swap(&mut self.widened, widened);
+        swap(&mut self.list_label, list_label);
         swap(&mut self.edit_marks, edit_marks);
         swap(&mut self.go_back_step, go_back_step);
         // A picked Drawing Canvas member (#2637) belongs to the document left behind.
@@ -677,7 +684,7 @@ impl Session {
     /// the command ended up in another document (it opened or made one) and left the first
     /// document's text as it was: opening a document is no edit to undo there.
     pub(super) fn put_back_parked(&mut self, id: u64, before: Option<super::RunSnapshot>) {
-        let Some((doc, sel, history, redo, typing_open, evicted, column)) = before else { return };
+        let Some((doc, sel, history, redo, typing_open, evicted, column, list_label)) = before else { return };
         if !self.is_open(id) {
             return;
         }
@@ -691,6 +698,7 @@ impl Session {
             s.typing_open = typing_open;
             s.undo_evicted = evicted;
             s.column = column;
+            s.list_label = list_label;
         });
     }
 }

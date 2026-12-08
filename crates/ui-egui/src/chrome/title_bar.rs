@@ -150,6 +150,9 @@ fn quick_access(app: &mut WordApp, ui: &mut Ui) -> Option<egui::Rect> {
                 button = button.tooltip(TooltipSpec::new(crate::i18n::prefixed("Undo", app.session.undo_label().unwrap_or(""))));
             }
             let out = button.show(ui);
+            if id == "edit.formatPainter" && out.clicks == 2 {
+                app.pending_sticky_painter = true;
+            }
             rects.push(out.response.rect);
             // The ribbon's command menu: on or off the toolbar, and the customize rows.
             let request = RibbonMenuRequest::new(Some(CommandRef::new(id.as_str())), out.response.rect.left_bottom());

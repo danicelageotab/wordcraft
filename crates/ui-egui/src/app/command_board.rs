@@ -342,6 +342,7 @@ impl WordApp {
     /// [`WordApp::run`]. A command fired from anything but a key hands focus back to the page,
     /// except the interface commands, which have their own target.
     pub(crate) fn run_fired(&mut self, ctx: &egui::Context, output: &FrameOutput) {
+        let painter_double_clicked = std::mem::take(&mut self.pending_sticky_painter);
         for fired in &output.fired {
             if let Some(window) = self.windows.active() {
                 self.enter_window(window);
@@ -378,6 +379,8 @@ impl WordApp {
             }
             let result = if fired.source == FireSource::Automation {
                 self.execute(id, params)
+            } else if id == "edit.formatPainter" && !from_key && painter_double_clicked {
+                self.arm_sticky_painter()
             } else {
                 self.run_with_pasted(id, params, pasted, expect_dom_paste)
             };
@@ -392,6 +395,18 @@ impl WordApp {
             }
         }
         self.canvas.paste_event_consumed_same_frame = false;
+    }
+
+    /// Arm the Format Painter in sticky mode on the second click of a double-click.
+    ///
+    /// The button's bound `edit.formatPainter` command runs here in `run_fired` on the next pass;
+    /// arming sticky mode here (rather than synchronously during `ui`) prevents the second click's
+    /// queued command from toggling the sticky painter back off.
+    fn arm_sticky_painter(&mut self) -> Result<Value, String> {
+        if self.session.painter.is_some() {
+            let _ = self.run("edit.formatPainter", json!({}));
+        }
+        self.run("edit.formatPainter", json!({"sticky": true}))
     }
 
     /// Paste Formatting from its key. Mod+Shift+V pastes the formatting Mod+Shift+C (or the Format

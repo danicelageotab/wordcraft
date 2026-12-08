@@ -432,6 +432,9 @@ pub struct WordApp {
     /// True once `paste_arrived` has processed this frame's `ClipboardHandle::arrived()` offer,
     /// preventing rerun passes within the same frame from pasting a second time.
     pub(crate) paste_arrived_handled: bool,
+    /// True when the user double-clicked the Format Painter button this pass, so the next
+    /// `run_fired` arms the painter in sticky mode instead of letting the second click toggle it off.
+    pub(crate) pending_sticky_painter: bool,
     pub printing: printing::State,
     print_feedback_seen: Option<printing::Feedback>,
     /// Which job message is current: bumped when a job starts and whenever the message changes,

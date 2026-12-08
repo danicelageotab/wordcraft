@@ -8735,6 +8735,63 @@ fn update_heading_to_match_selection_takes_the_selections_formatting() {
     assert_eq!(para_style(&s, 1).as_deref(), Some("Normal"));
 }
 
+/// The two paragraphs of GEOAPP-1997, the caret in the first.
+fn two_claim_paragraphs(s: &mut Session) {
+    run(s, "text.insert", json!({"text": "The present application relates to a widget."}));
+    run(s, "text.newParagraph", json!({}));
+    run(s, "text.insert", json!({"text": "Embodiments herein"}));
+    select(s, (0, 0), (0, 0));
+}
+
+/// Numbers the caret's paragraph "[1]" in a list of its own.
+fn bracket_numbering(s: &mut Session) {
+    run(s, "list.define", json!({"levels": [{"format": "decimal", "text": "[%1]"}]}));
+}
+
+/// Each body paragraph's laid-out list number (`None`: none).
+fn list_labels(s: &mut Session) -> Vec<Option<String>> {
+    let l = s.layout();
+    l.pages
+        .iter()
+        .flat_map(|p| &p.items)
+        .filter_map(|i| match i {
+            wordcraft_layout::Placed::Lines { para, l0: 0, .. } => Some(para.label.as_ref().map(|lb| lb.text.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+/// GEOAPP-1997: a style created from a numbered paragraph carries its list, so applying the style
+/// to another paragraph numbers it in the same list.
+#[test]
+fn a_style_created_from_a_numbered_paragraph_numbers_what_it_is_applied_to() {
+    let mut s = s();
+    two_claim_paragraphs(&mut s);
+    bracket_numbering(&mut s);
+    run(&mut s, "styles.create", json!({"name": "Claims"}));
+    select(&mut s, (1, 0), (1, 0));
+    run(&mut s, "styles.apply", json!({"style": "Claims"}));
+    assert_eq!(list_labels(&mut s), [Some("[1]".to_string()), Some("[2]".to_string())]);
+    assert_eq!(para_style(&s, 1).as_deref(), Some("Claims"));
+    assert!(s.doc.body.iter().filter_map(|b| b.as_para()).all(|p| p.props.numbering.is_none()), "the number comes from the style");
+}
+
+/// GEOAPP-1997: Update Style to Match a directly numbered paragraph gives the style that list, so
+/// the paragraphs it is applied to afterwards are numbered too.
+#[test]
+fn updating_a_style_to_match_a_numbered_paragraph_takes_its_list() {
+    let mut s = s();
+    two_claim_paragraphs(&mut s);
+    run(&mut s, "styles.create", json!({"name": "Claims", "fromSelection": false}));
+    bracket_numbering(&mut s);
+    assert_eq!(list_labels(&mut s), [Some("[1]".to_string()), None], "only the first paragraph is numbered yet");
+    run(&mut s, "styles.updateToMatch", json!({"style": "Claims"}));
+    select(&mut s, (1, 0), (1, 0));
+    run(&mut s, "styles.apply", json!({"style": "Claims"}));
+    assert_eq!(list_labels(&mut s), [Some("[1]".to_string()), Some("[2]".to_string())]);
+    assert!(s.doc.para_at(&Pos::body(0, 0)).unwrap().props.numbering.is_none(), "the style now carries the first paragraph's number");
+}
+
 #[test]
 fn styles_apply_rejected_on_protected_document() {
     let mut s = s();

@@ -369,3 +369,37 @@ fn the_typed_list_shows_on_the_frame_of_the_keystroke() {
     assert_eq!(requests[0].kind, PickKind::OpenMany);
     assert_eq!(h.state().1, MISSING, "picking Add Font… should leave the family unchanged");
 }
+
+/// GEOAPP-2021: on platforms without OS font folders (`Os::None`, as in `wordcraft-web`), the
+/// synced catalog is immediately ready so the ribbon Font box does not stay disabled at
+/// "Loading fonts…", and lists both bundled and user-installed fonts (such as host stand-ins).
+#[test]
+fn os_none_font_box_becomes_ready_and_lists_synced_fonts() {
+    use craft::font_manager::Catalog;
+    use craft::font_manager::craft_font_catalog::{FontEnv, Os};
+
+    let catalog = Arc::new(Catalog::new(FontEnv { os: Os::None, ..Default::default() }).with_font_service(false));
+    let db = wordcraft_fonts::FontDb::with_font_dirs(Vec::new());
+    let defs = egui::FontDefinitions::default();
+    let hack_bytes: &[u8] = defs.font_data.get("Hack").expect("egui default Hack font").font.as_ref().as_ref();
+    db.install_font("Hack-Regular.ttf", hack_bytes).expect("install Hack user font");
+    let mut state = crate::app::fonts::CatalogSyncState::default();
+    crate::app::fonts::sync_catalog(&catalog, &db, &mut state);
+
+    let mut app = WordApp::new(Session::new(wordcraft_doc::Document::from_text("Sample")), Services::default());
+    app.ui.language = "en".into();
+    app.font_catalog = Some(catalog);
+    let mut h = crate::test_harness::builder().with_size(egui::vec2(1440.0, 900.0)).build_eframe(|_| app);
+    h.run_steps(4);
+
+    let combo = h.get_by_role_and_label(Role::ComboBox, "Font");
+    assert!(!combo.accesskit_node().is_disabled(), "Font combo box must be enabled, not stuck loading");
+    assert_ne!(combo.accesskit_node().value().unwrap_or_default(), "Loading fonts…");
+    let box_rect = combo.rect();
+
+    open_ribbon_font_box(&mut h);
+    let rows = listed_families(&h, box_rect);
+    let names: Vec<&str> = rows.iter().map(|(name, _)| name.as_str()).collect();
+    assert!(names.contains(&"Inter"), "bundled font listed in Font dropdown: {names:?}");
+    assert!(names.contains(&"Hack"), "user-installed font listed in Font dropdown: {names:?}");
+}

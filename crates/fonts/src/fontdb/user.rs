@@ -432,6 +432,27 @@ impl FontDb {
         self.read_user().fonts.clone()
     }
 
+    /// Decoded OpenType bytes of each currently installed user font, keyed by its first face id
+    /// (unique within this process), in install order.
+    pub fn user_font_blobs(&self) -> Vec<(u32, Arc<Vec<u8>>)> {
+        let user = self.read_user();
+        if user.fonts.is_empty() {
+            return Vec::new();
+        }
+        let faces = self.read_faces();
+        user.fonts
+            .iter()
+            .filter_map(|u| {
+                let first_id = *u.face_ids.first()?;
+                let face = faces.iter().find(|f| f.id == first_id)?;
+                match &face.bytes {
+                    FontBytes::Owned(bytes) => Some((first_id, Arc::clone(bytes))),
+                    FontBytes::Static(_) => None,
+                }
+            })
+            .collect()
+    }
+
     /// The folder user fonts are stored in, if any ([`FontDb::load_user_fonts`]).
     pub fn user_font_dir(&self) -> Option<PathBuf> {
         self.read_user().dir.clone()

@@ -96,8 +96,13 @@ pub struct ListNumberInfo {
 }
 
 /// Effective paragraph numbering (direct or inherited from style), ignoring `num == 0`.
+fn resolved_para_numbering(doc: &wordcraft_doc::Document, para: &wordcraft_doc::Paragraph) -> Option<NumRef> {
+    doc.styles.resolve_para(&para.props).numbering.filter(|n| n.num != 0)
+}
+
+/// Effective paragraph numbering (direct or inherited from style), ignoring `num == 0`.
 pub(crate) fn resolved_numbering(doc: &wordcraft_doc::Document, story: wordcraft_doc::StoryRef, path: &wordcraft_doc::Path) -> Option<NumRef> {
-    doc.para(story, path).and_then(|p| doc.styles.resolve_para(&p.props).numbering).filter(|n| n.num != 0)
+    doc.para(story, path).and_then(|p| resolved_para_numbering(doc, p))
 }
 
 fn is_numbered_level(doc: &wordcraft_doc::Document, n: NumRef) -> bool {
@@ -113,6 +118,139 @@ fn is_continuable_numbered(doc: &wordcraft_doc::Document, n: NumRef, target_styl
     })
 }
 
+/// Whether `old` on `para` is a numbered list whose trailing items may be rebound onto `prev`
+/// without hijacking document-wide bullet lists, style-linked headings, or style-inherited lists.
+fn is_rebindable_numbered(
+    doc: &wordcraft_doc::Document,
+    para: &wordcraft_doc::Paragraph,
+    old: NumRef,
+    prev: NumRef,
+    target_style: Option<&str>,
+) -> bool {
+    if !is_continuable_numbered(doc, old, target_style) {
+        return false;
+    }
+    let old_style = doc.numbering.level(old.num, old.level).and_then(|l| l.style.as_deref());
+    let prev_style = doc.numbering.level(prev.num, prev.level).and_then(|l| l.style.as_deref());
+    if old_style.is_some() && old_style != prev_style {
+        return false;
+    }
+    let direct = para.props.numbering.is_some_and(|n| n.num == old.num);
+    direct || (old_style.is_some() && old_style == prev_style)
+}
+
+/// Walk paragraphs strictly before `before` in reverse document order without allocating paths.
+fn find_para_before<T>(
+    blocks: &wordcraft_doc::Blocks,
+    before: Option<&[u32]>,
+    depth: usize,
+    f: &mut impl FnMut(&wordcraft_doc::Paragraph) -> Option<T>,
+) -> Option<T> {
+    if depth > wordcraft_doc::PARA_WALK_DEPTH {
+        return None;
+    }
+    let limit = match before {
+        None => blocks.len(),
+        Some([]) => return None,
+        Some([target_idx, rest @ ..]) => {
+            let idx = *target_idx as usize;
+            if rest.len() >= 3
+                && let Some(blk) = blocks.get(idx)
+                && let wordcraft_doc::Block::Table(t) = &**blk
+            {
+                let target_r = rest[0] as usize;
+                let target_c = rest[1] as usize;
+                let cell_rest = &rest[2..];
+                if let Some(row) = t.rows.get(target_r) {
+                    if let Some(cell) = row.cells.get(target_c)
+                        && let Some(hit) = find_para_before(&cell.blocks, Some(cell_rest), depth + 1, f)
+                    {
+                        return Some(hit);
+                    }
+                    for cell in row.cells.iter().take(target_c).rev() {
+                        if let Some(hit) = find_para_before(&cell.blocks, None, depth + 1, f) {
+                            return Some(hit);
+                        }
+                    }
+                }
+                for row in t.rows.iter().take(target_r).rev() {
+                    for cell in row.cells.iter().rev() {
+                        if let Some(hit) = find_para_before(&cell.blocks, None, depth + 1, f) {
+                            return Some(hit);
+                        }
+                    }
+                }
+            }
+            idx.min(blocks.len())
+        }
+    };
+    for blk in blocks[..limit].iter().rev() {
+        match &**blk {
+            wordcraft_doc::Block::Para(p) => {
+                if let Some(hit) = f(p) {
+                    return Some(hit);
+                }
+            }
+            wordcraft_doc::Block::Table(t) => {
+                for row in t.rows.iter().rev() {
+                    for cell in row.cells.iter().rev() {
+                        if let Some(hit) = find_para_before(&cell.blocks, None, depth + 1, f) {
+                            return Some(hit);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Walk paragraphs strictly before `before` in forward document order without allocating paths.
+fn for_each_para_before(blocks: &wordcraft_doc::Blocks, before: Option<&[u32]>, depth: usize, f: &mut impl FnMut(&wordcraft_doc::Paragraph)) {
+    if depth > wordcraft_doc::PARA_WALK_DEPTH {
+        return;
+    }
+    let limit = match before {
+        None => blocks.len(),
+        Some([]) => return,
+        Some([target_idx, ..]) => (*target_idx as usize).min(blocks.len()),
+    };
+    for blk in &blocks[..limit] {
+        match &**blk {
+            wordcraft_doc::Block::Para(p) => f(p),
+            wordcraft_doc::Block::Table(t) => {
+                for row in &t.rows {
+                    for cell in &row.cells {
+                        for_each_para_before(&cell.blocks, None, depth + 1, f);
+                    }
+                }
+            }
+        }
+    }
+    if let Some([target_idx, rest @ ..]) = before
+        && rest.len() >= 3
+        && let Some(blk) = blocks.get(*target_idx as usize)
+        && let wordcraft_doc::Block::Table(t) = &**blk
+    {
+        let target_r = rest[0] as usize;
+        let target_c = rest[1] as usize;
+        let cell_rest = &rest[2..];
+        for row in t.rows.iter().take(target_r) {
+            for cell in &row.cells {
+                for_each_para_before(&cell.blocks, None, depth + 1, f);
+            }
+        }
+        if let Some(row) = t.rows.get(target_r) {
+            for cell in row.cells.iter().take(target_c) {
+                for_each_para_before(&cell.blocks, None, depth + 1, f);
+            }
+            if let Some(cell) = row.cells.get(target_c) {
+                for_each_para_before(&cell.blocks, Some(cell_rest), depth + 1, f);
+            }
+        }
+    }
+}
+
 /// Nearest preceding numbered paragraph in `story` strictly before `before`, skipping plain text,
 /// bullets, and heading-linked lists unrelated to `target_style`.
 pub(crate) fn preceding_numbered_list(
@@ -121,14 +259,36 @@ pub(crate) fn preceding_numbered_list(
     before: &wordcraft_doc::Path,
     target_style: Option<&str>,
 ) -> Option<NumRef> {
-    doc.para_paths(story)
-        .into_iter()
-        .rev()
-        .filter(|q| q < before)
-        .find_map(|q| resolved_numbering(doc, story, &q).filter(|n| is_continuable_numbered(doc, *n, target_style)))
+    if doc.numbering.nums.is_empty() {
+        return None;
+    }
+    let blocks = doc.story(story)?;
+    find_para_before(blocks, Some(&before.0), 0, &mut |p| resolved_para_numbering(doc, p).filter(|n| is_continuable_numbered(doc, *n, target_style)))
+}
+
+fn level_can_contain_space(def: &wordcraft_doc::numbering::Level) -> bool {
+    def.text.contains(' ')
+        || matches!(
+            def.format,
+            wordcraft_doc::section::NumFormat::NumberInDash
+                | wordcraft_doc::section::NumFormat::CardinalText
+                | wordcraft_doc::section::NumFormat::OrdinalText
+        )
+}
+
+fn any_level_can_contain_space(doc: &wordcraft_doc::Document) -> bool {
+    doc.numbering
+        .abstracts
+        .iter()
+        .flat_map(|a| &a.levels)
+        .chain(doc.numbering.nums.iter().flat_map(|n| n.level_overrides.iter().map(|(_, l)| l)))
+        .any(level_can_contain_space)
 }
 
 fn label_could_match(def: &wordcraft_doc::numbering::Level, typed_label: &str) -> bool {
+    if typed_label.contains(' ') && !level_can_contain_space(def) {
+        return false;
+    }
     let Some(first) = def.text.find('%') else { return false };
     let Some(last) = def.text.rfind('%') else { return false };
     let Some(after_last) = def.text.get(last + 2..) else { return false };
@@ -155,7 +315,10 @@ pub(crate) fn continue_list_from_typed_label(
     target_style: Option<&str>,
     typed_label: &str,
 ) -> Option<NumRef> {
-    if typed_label.is_empty() || typed_label.len() > 64 || typed_label.contains('\n') {
+    if doc.numbering.nums.is_empty() || typed_label.is_empty() || typed_label.len() > 64 || typed_label.contains('\n') {
+        return None;
+    }
+    if typed_label.contains(' ') && !any_level_can_contain_space(doc) {
         return None;
     }
     let prev = preceding_numbered_list(doc, story, at, target_style)?;
@@ -164,16 +327,14 @@ pub(crate) fn continue_list_from_typed_label(
     if !plausible {
         return None;
     }
+    let blocks = doc.story(story)?;
     let index = wordcraft_doc::numbering::NumberingIndex::new(&doc.numbering);
     let mut counters = wordcraft_doc::numbering::Counters::default();
-    for path in doc.para_paths(story) {
-        if path >= *at {
-            break;
-        }
-        if let Some(n) = resolved_numbering(doc, story, &path) {
+    for_each_para_before(blocks, Some(&at.0), 0, &mut |p| {
+        if let Some(n) = resolved_para_numbering(doc, p) {
             let _ = counters.next_label_indexed(&index, n.num, n.level);
         }
-    }
+    });
     for lv in 0..=max_level {
         let mut probe = counters.clone();
         if let Some((expected, _)) = probe.next_label_indexed(&index, prev.num, lv)
@@ -221,13 +382,12 @@ pub fn caret_list_number_info(s: &Session) -> Option<ListNumberInfo> {
     let cur = resolved_numbering(&s.doc, f.story, &f.path);
     let index = wordcraft_doc::numbering::NumberingIndex::new(&s.doc.numbering);
     let mut counters = wordcraft_doc::numbering::Counters::default();
-    for path in s.doc.para_paths(f.story) {
-        if path >= f.path {
-            break;
-        }
-        if let Some(n) = resolved_numbering(&s.doc, f.story, &path) {
-            let _ = counters.next_label_indexed(&index, n.num, n.level);
-        }
+    if let Some(blocks) = s.doc.story(f.story) {
+        for_each_para_before(blocks, Some(&f.path.0), 0, &mut |p| {
+            if let Some(n) = resolved_para_numbering(&s.doc, p) {
+                let _ = counters.next_label_indexed(&index, n.num, n.level);
+            }
+        });
     }
     let next_previous_value = prev.and_then(|p| {
         let lv = cur.map_or(0, |c| c.level);
@@ -279,6 +439,35 @@ fn restart_at(s: &mut Session, base_num: u32, level: u8, value: u32) -> Result<u
     Ok(new)
 }
 
+/// Create an independent list (fresh `AbstractNum` + `Num`) cloned from `base_num`'s effective
+/// levels, with `level` starting at `value`. Used when starting a new list so its counters never
+/// share state with `base_num`'s abstract list.
+fn clone_list_starting_at(s: &mut Session, base_num: u32, level: u8, value: u32) -> Result<u32, CmdError> {
+    let abs = s.doc.numbering.abstract_of(base_num).ok_or_else(|| CmdError::Failed("bad list".into()))?;
+    let src_num = s.doc.numbering.num(base_num).ok_or_else(|| CmdError::Failed("bad list".into()))?;
+    let max_override = src_num.level_overrides.iter().map(|(i, _)| usize::from(*i) + 1).max().unwrap_or(0);
+    let count = abs.levels.len().max(max_override).max(usize::from(level) + 1).min(9);
+    let mut levels: Vec<wordcraft_doc::numbering::Level> = (0..count)
+        .map(|i| {
+            let mut lv = s.doc.numbering.level(base_num, i as u8).cloned().unwrap_or_default();
+            lv.style = None;
+            lv
+        })
+        .collect();
+    if let Some(lv) = levels.get_mut(usize::from(level.min(8))) {
+        lv.start = value;
+    }
+    let multi_level_type = abs.multi_level_type.clone();
+    let numbering = Arc::make_mut(&mut s.doc.numbering);
+    let new_num = numbering.try_add_levels(None, levels)?;
+    if let Some(abs_id) = numbering.num(new_num).map(|n| n.abstract_id)
+        && let Some(new_abs) = numbering.abstracts.iter_mut().find(|a| a.id == abs_id)
+    {
+        new_abs.multi_level_type = multi_level_type;
+    }
+    Ok(new_num)
+}
+
 fn attach_list_to_para(para: &mut wordcraft_doc::Paragraph, was_listed: bool, num: u32, level: u8) {
     para.props.numbering = Some(NumRef { num, level });
     if !was_listed {
@@ -299,7 +488,11 @@ pub(super) fn continue_numbering(s: &mut Session, _: &Value) -> CmdResult {
     if selected.is_empty() {
         return sel_result(s);
     }
-    let trailing_old = selected.last().and_then(|p| resolved_numbering(&s.doc, first.story, p)).filter(|n| n.num != prev.num);
+    let trailing_old = selected.last().and_then(|p| {
+        let para = s.doc.para(first.story, p)?;
+        let old = resolved_para_numbering(&s.doc, para)?;
+        (old.num != prev.num && is_rebindable_numbered(&s.doc, para, old, prev, target_style)).then_some(old)
+    });
     for path in &selected {
         let cur = resolved_numbering(&s.doc, first.story, path);
         let level = cur.map_or(0, |n| n.level);
@@ -337,11 +530,21 @@ pub(super) fn set_numbering_value(s: &mut Session, v: &Value) -> CmdResult {
         let target_style = s.doc.para_at(&first).and_then(|p| p.props.style.as_deref());
         let prev = preceding_numbered_list(&s.doc, first.story, &first.path, target_style)
             .ok_or_else(|| CmdError::Failed("no previous numbered list".into()))?;
+        let selected = crate::cmd::selected_paths(s);
+        if selected.is_empty() {
+            return sel_result(s);
+        }
         let cur = resolved_numbering(&s.doc, first.story, &first.path);
         let level = cur.map_or(0, |n| n.level);
+        let trailing_old = selected
+            .last()
+            .and_then(|p| {
+                let para = s.doc.para(first.story, p)?;
+                let old = resolved_para_numbering(&s.doc, para)?;
+                is_rebindable_numbered(&s.doc, para, old, prev, target_style).then_some(old)
+            })
+            .or(Some(NumRef { num: prev.num, level }));
         let new = restart_at(s, prev.num, level, value)?;
-        let selected = crate::cmd::selected_paths(s);
-        let trailing_old = selected.last().and_then(|p| resolved_numbering(&s.doc, first.story, p)).or(Some(NumRef { num: prev.num, level }));
         for path in &selected {
             let c = resolved_numbering(&s.doc, first.story, path);
             let lv = c.map_or(0, |n| n.level);
@@ -354,20 +557,39 @@ pub(super) fn set_numbering_value(s: &mut Session, v: &Value) -> CmdResult {
         return sel_result(s);
     }
     let value = explicit_value.unwrap_or(1);
+    let first = s.sel.ordered().0;
     let f = s.sel.focus.clone();
-    if let Some(n) = resolved_numbering(&s.doc, f.story, &f.path).filter(|n| is_numbered_level(&s.doc, *n)) {
-        let new = restart_at(s, n.num, n.level, value)?;
-        let para = s.doc.para_mut(f.story, &f.path)?;
-        para.props.numbering = Some(NumRef { num: new, level: n.level });
-        para.touch();
-        rebind_following(s, f.story, &f.path, n.num, new, n.level)?;
+    let selected = crate::cmd::selected_paths(s);
+    if selected.is_empty() {
         return sel_result(s);
     }
-    let target_style = s.doc.para_at(&f).and_then(|p| p.props.style.as_deref());
-    let prev = preceding_numbered_list(&s.doc, f.story, &f.path, target_style).ok_or_else(|| CmdError::Failed("not in a numbered list".into()))?;
-    let new = restart_at(s, prev.num, 0, value)?;
-    let para = s.doc.para_mut(f.story, &f.path)?;
-    attach_list_to_para(para, false, new, 0);
+    let active_num = resolved_numbering(&s.doc, first.story, &first.path)
+        .filter(|n| is_numbered_level(&s.doc, *n))
+        .or_else(|| resolved_numbering(&s.doc, f.story, &f.path).filter(|n| is_numbered_level(&s.doc, *n)));
+    if let Some(n) = active_num {
+        let new = restart_at(s, n.num, n.level, value)?;
+        for path in &selected {
+            let cur = resolved_numbering(&s.doc, first.story, path);
+            let lv = cur.map_or(n.level, |c| c.level);
+            let para = s.doc.para_mut(first.story, path)?;
+            attach_list_to_para(para, cur.is_some(), new, lv);
+        }
+        if let Some(last_path) = selected.last() {
+            rebind_following(s, first.story, last_path, n.num, new, n.level)?;
+        }
+        return sel_result(s);
+    }
+    let target_style = s.doc.para_at(&first).and_then(|p| p.props.style.as_deref());
+    let prev =
+        preceding_numbered_list(&s.doc, first.story, &first.path, target_style).ok_or_else(|| CmdError::Failed("not in a numbered list".into()))?;
+    let first_level = resolved_numbering(&s.doc, first.story, &first.path).map_or(0, |n| n.level);
+    let new = clone_list_starting_at(s, prev.num, first_level, value)?;
+    for path in &selected {
+        let cur = resolved_numbering(&s.doc, first.story, path);
+        let lv = cur.map_or(0, |c| c.level);
+        let para = s.doc.para_mut(first.story, path)?;
+        attach_list_to_para(para, cur.is_some(), new, lv);
+    }
     sel_result(s)
 }
 

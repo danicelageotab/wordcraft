@@ -163,7 +163,7 @@ fn list_autoformat(s: &mut Session) -> Result<bool, CmdError> {
         _ => None,
     };
     let ac = &s.prefs.autocorrect;
-    let continued = if ac.numbering && !static_kind.is_some_and(ListKind::is_bullet) {
+    let continued = if ac.numbering && !s.doc.numbering.nums.is_empty() && !static_kind.is_some_and(ListKind::is_bullet) {
         prefix.strip_suffix(' ').and_then(|typed_label| {
             crate::cmd::para::continue_list_from_typed_label(&s.doc, f.story, &f.path, para.props.style.as_deref(), typed_label)
         })

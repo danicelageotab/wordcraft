@@ -54,8 +54,65 @@ fn is_quota_error(e: &str) -> bool {
     e.contains("QuotaExceededError") || e.contains("quota")
 }
 
+/// Clears `onsuccess`/`onerror` before dropping the attached closures so neither handlers nor
+/// WASM closures leak across IndexedDB requests.
+struct IdbRequestGuard<'a, T> {
+    req: &'a IdbRequest,
+    _handlers: T,
+}
+
+impl<T> Drop for IdbRequestGuard<'_, T> {
+    fn drop(&mut self) {
+        self.req.set_onsuccess(None);
+        self.req.set_onerror(None);
+    }
+}
+
+/// Clears transaction event handlers before dropping the attached closures.
+struct IdbTxGuard<'a, T> {
+    tx: &'a IdbTransaction,
+    _handlers: T,
+}
+
+impl<T> Drop for IdbTxGuard<'_, T> {
+    fn drop(&mut self) {
+        self.tx.set_oncomplete(None);
+        self.tx.set_onerror(None);
+        self.tx.set_onabort(None);
+    }
+}
+
+/// Clears `onupgradeneeded` before dropping its closure.
+struct UpgradeGuard<'a, T> {
+    req: &'a web_sys::IdbOpenDbRequest,
+    _handler: T,
+}
+
+impl<T> Drop for UpgradeGuard<'_, T> {
+    fn drop(&mut self) {
+        self.req.set_onupgradeneeded(None);
+    }
+}
+
+/// Closes an opened `IdbDatabase` handle on drop so connections never accumulate across ops.
+struct DbHandle(IdbDatabase);
+
+impl std::ops::Deref for DbHandle {
+    type Target = IdbDatabase;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl Drop for DbHandle {
+    fn drop(&mut self) {
+        self.0.close();
+    }
+}
+
 /// Wait for an IndexedDB request to complete and return its result.
 async fn idb_done(req: &IdbRequest) -> Result<JsValue, String> {
+    let mut handlers = None;
     let promise = js_sys::Promise::new(&mut |resolve: js_sys::Function, reject: js_sys::Function| {
         let ok_req = req.clone();
         let ok = Closure::once(move || {
@@ -68,14 +125,15 @@ async fn idb_done(req: &IdbRequest) -> Result<JsValue, String> {
         });
         req.set_onsuccess(Some(ok.as_ref().unchecked_ref()));
         req.set_onerror(Some(err.as_ref().unchecked_ref()));
-        ok.forget();
-        err.forget();
+        handlers = Some((ok, err));
     });
+    let _guard = IdbRequestGuard { req, _handlers: handlers };
     wasm_bindgen_futures::JsFuture::from(promise).await.map_err(js_err)
 }
 
 /// Wait for an IndexedDB readwrite transaction to commit (durability barrier).
 async fn tx_done(tx: &IdbTransaction) -> Result<(), String> {
+    let mut handlers = None;
     let promise = js_sys::Promise::new(&mut |resolve: js_sys::Function, reject: js_sys::Function| {
         let ok = Closure::once(move || {
             let _ = resolve.call0(&JsValue::UNDEFINED);
@@ -94,14 +152,13 @@ async fn tx_done(tx: &IdbTransaction) -> Result<(), String> {
         tx.set_oncomplete(Some(ok.as_ref().unchecked_ref()));
         tx.set_onerror(Some(err.as_ref().unchecked_ref()));
         tx.set_onabort(Some(abort.as_ref().unchecked_ref()));
-        ok.forget();
-        err.forget();
-        abort.forget();
+        handlers = Some((ok, err, abort));
     });
+    let _guard = IdbTxGuard { tx, _handlers: handlers };
     wasm_bindgen_futures::JsFuture::from(promise).await.map(|_| ()).map_err(js_err)
 }
 
-async fn open_db() -> Result<IdbDatabase, String> {
+async fn open_db() -> Result<DbHandle, String> {
     let factory = web_sys::window().ok_or("no window")?.indexed_db().map_err(js_err)?.ok_or("IndexedDB is unavailable")?;
     let req = factory.open_with_u32(DB_NAME, DB_VERSION).map_err(js_err)?;
     let upgrade_req = req.clone();
@@ -113,10 +170,9 @@ async fn open_db() -> Result<IdbDatabase, String> {
         }
     });
     req.set_onupgradeneeded(Some(upgrade.as_ref().unchecked_ref()));
-    let db = idb_done(&req).await;
-    req.set_onupgradeneeded(None);
-    drop(upgrade);
-    db?.dyn_into::<IdbDatabase>().map_err(js_err)
+    let _upgrade_guard = UpgradeGuard { req: &req, _handler: upgrade };
+    let db = idb_done(&req).await?.dyn_into::<IdbDatabase>().map_err(js_err)?;
+    Ok(DbHandle(db))
 }
 
 /// Access `navigator.locks` dynamically via reflection so stable `web-sys` builds without
@@ -141,13 +197,23 @@ struct WebStore {
     generations: HashMap<String, u64>,
     /// Release callbacks for Web Locks held by this tab, keyed by record id.
     locks: HashMap<String, js_sys::Function>,
+    /// Set once `navigator.locks.request()` rejects or throws (e.g. sandboxed iframe / opaque
+    /// origin / Private Browsing `SecurityError`) so subsequent ops degrade cleanly without locks.
+    locks_unavailable: bool,
+}
+
+impl Drop for WebStore {
+    fn drop(&mut self) {
+        for (_, release) in self.locks.drain() {
+            let _ = release.call0(&JsValue::UNDEFINED);
+        }
+    }
 }
 
 impl WebStore {
     fn new() -> Self {
-        Self { entries: BTreeMap::new(), generations: HashMap::new(), locks: HashMap::new() }
+        Self { entries: BTreeMap::new(), generations: HashMap::new(), locks: HashMap::new(), locks_unavailable: false }
     }
-
     fn inventory(&self) -> Vec<RecoveryInfo> {
         let mut v: Vec<_> = self.entries.values().cloned().collect();
         v.sort_by(|a, b| b.saved_at.cmp(&a.saved_at).then(a.id.cmp(&b.id)));
@@ -156,6 +222,9 @@ impl WebStore {
 
     async fn other_tab_locks(&self) -> HashSet<String> {
         let mut held = HashSet::new();
+        if self.locks_unavailable {
+            return held;
+        }
         let Some(locks) = lock_manager() else { return held };
         let Ok(query_fn) = js_sys::Reflect::get(&locks, &JsValue::from_str("query")).and_then(|v| v.dyn_into::<js_sys::Function>()) else {
             return held;
@@ -181,23 +250,28 @@ impl WebStore {
         held
     }
 
-    /// Try to acquire an exclusive Web Lock for `id` without blocking. Once held, the browser
-    /// automatically releases it if this tab closes or crashes.
-    async fn acquire_lock(&mut self, id: &str) -> Result<(), String> {
-        if self.locks.contains_key(id) {
-            return Ok(());
+    /// Try to acquire an exclusive Web Lock for `id` without blocking. Returns `Ok(true)` when a
+    /// new lock was acquired by this call, `Ok(false)` when already held or when Web Locks are
+    /// unavailable/disallowed in this browsing context, and `Err` when another live tab holds it.
+    async fn acquire_lock(&mut self, id: &str) -> Result<bool, String> {
+        if self.locks.contains_key(id) || self.locks_unavailable {
+            return Ok(false);
         }
         let Some(locks) = lock_manager() else {
-            return Ok(());
+            return Ok(false);
         };
         let Ok(req_fn) = js_sys::Reflect::get(&locks, &JsValue::from_str("request")).and_then(|v| v.dyn_into::<js_sys::Function>()) else {
-            return Ok(());
+            return Ok(false);
         };
         let opts = js_sys::Object::new();
         let _ = js_sys::Reflect::set(&opts, &JsValue::from_str("ifAvailable"), &JsValue::TRUE);
         let lock_name = format!("{LOCK_PREFIX}{id}");
         let release_slot: Rc<RefCell<Option<js_sys::Function>>> = Rc::new(RefCell::new(None));
         let slot_for_cb = Rc::clone(&release_slot);
+
+        let mut cb_holder = None;
+        let mut req_promise: Option<js_sys::Promise> = None;
+        let mut sync_failed = false;
 
         let acquired_promise = js_sys::Promise::new(&mut |resolve_outer: js_sys::Function, _reject_outer: js_sys::Function| {
             let slot = Rc::clone(&slot_for_cb);
@@ -213,20 +287,62 @@ impl WebStore {
                 let _ = resolve_cb.call1(&JsValue::UNDEFINED, &JsValue::TRUE);
                 hold.into()
             });
-            if req_fn.call3(&locks, &JsValue::from_str(&lock_name), &opts, cb.as_ref().unchecked_ref()).is_err() {
-                let _ = resolve_outer.call1(&JsValue::UNDEFINED, &JsValue::TRUE);
+            match req_fn.call3(&locks, &JsValue::from_str(&lock_name), &opts, cb.as_ref().unchecked_ref()) {
+                Ok(val) => match val.dyn_into::<js_sys::Promise>() {
+                    Ok(p) => req_promise = Some(p),
+                    Err(_) => {
+                        sync_failed = true;
+                        let _ = resolve_outer.call1(&JsValue::UNDEFINED, &JsValue::TRUE);
+                    }
+                },
+                Err(_) => {
+                    sync_failed = true;
+                    let _ = resolve_outer.call1(&JsValue::UNDEFINED, &JsValue::TRUE);
+                }
             }
-            cb.forget();
+            cb_holder = Some(cb);
         });
 
-        let acquired = wasm_bindgen_futures::JsFuture::from(acquired_promise).await.ok().and_then(|v| v.as_bool()).unwrap_or(false);
-        if !acquired {
-            return Err("recovery copy is in use by another tab".into());
+        // Race against the Promise returned by `navigator.locks.request()` so rejections in
+        // disallowed contexts (sandboxed iframe, opaque origin, Private Browsing `SecurityError`)
+        // settle immediately instead of deadlocking `run_worker` with `busy == true`.
+        let result = if let Some(req_promise) = req_promise {
+            let raced = js_sys::Promise::race(&js_sys::Array::of2(&acquired_promise, &req_promise));
+            wasm_bindgen_futures::JsFuture::from(raced).await
+        } else {
+            wasm_bindgen_futures::JsFuture::from(acquired_promise).await
+        };
+        drop(cb_holder);
+
+        if sync_failed {
+            self.locks_unavailable = true;
+            return Ok(false);
         }
-        if let Some(release) = release_slot.borrow_mut().take() {
-            self.locks.insert(id.to_string(), release);
+        match result {
+            Ok(val) if val.as_bool() == Some(true) => {
+                if let Some(release) = release_slot.borrow_mut().take() {
+                    self.locks.insert(id.to_string(), release);
+                    Ok(true)
+                } else {
+                    Ok(false)
+                }
+            }
+            Ok(val) if val.as_bool() == Some(false) => Err("recovery copy is in use by another tab".into()),
+            Ok(_) => {
+                if let Some(release) = release_slot.borrow_mut().take() {
+                    let _ = release.call0(&JsValue::UNDEFINED);
+                }
+                Ok(false)
+            }
+            Err(e) => {
+                if let Some(release) = release_slot.borrow_mut().take() {
+                    let _ = release.call0(&JsValue::UNDEFINED);
+                }
+                log::warn!("recovery: Web Locks unavailable ({}); continuing without cross-tab lock", js_err(e));
+                self.locks_unavailable = true;
+                Ok(false)
+            }
         }
-        Ok(())
     }
 
     fn release_lock(&mut self, id: &str) {
@@ -236,10 +352,13 @@ impl WebStore {
     }
 
     async fn scan(&mut self) -> Result<(), String> {
-        let db = open_db().await?;
-        let store = db.transaction_with_str(STORE).map_err(js_err)?.object_store(STORE).map_err(js_err)?;
-        let keys = js_sys::Array::from(&idb_done(&store.get_all_keys().map_err(js_err)?).await?);
-        let values = js_sys::Array::from(&idb_done(&store.get_all().map_err(js_err)?).await?);
+        let (keys, values) = {
+            let db = open_db().await?;
+            let store = db.transaction_with_str(STORE).map_err(js_err)?.object_store(STORE).map_err(js_err)?;
+            let keys = js_sys::Array::from(&idb_done(&store.get_all_keys().map_err(js_err)?).await?);
+            let values = js_sys::Array::from(&idb_done(&store.get_all().map_err(js_err)?).await?);
+            (keys, values)
+        };
         let others = self.other_tab_locks().await;
         let mut entries = BTreeMap::new();
         let mut generations = HashMap::new();
@@ -278,7 +397,7 @@ impl WebStore {
         if unreadable { Err("Some recovery files could not be read. Earlier valid copies are listed when available.".into()) } else { Ok(()) }
     }
 
-    async fn save(&mut self, mut snapshot: RecoverySnapshot) -> Result<(), SaveError> {
+    async fn save(&mut self, snapshot: RecoverySnapshot) -> Result<(), SaveError> {
         let id = snapshot.info.id.clone();
         if !id_ok(&id) {
             return Err(SaveError::permanent("invalid recovery id"));
@@ -286,7 +405,16 @@ impl WebStore {
         if !self.entries.contains_key(&id) && self.entries.len() >= MAX_RECORDS {
             return Err(SaveError::permanent("recovery store is full; discard an older copy"));
         }
-        self.acquire_lock(&id).await?;
+        let newly_locked = self.acquire_lock(&id).await?;
+        let res = self.save_locked(snapshot).await;
+        if res.is_err() && newly_locked {
+            self.release_lock(&id);
+        }
+        res
+    }
+
+    async fn save_locked(&mut self, mut snapshot: RecoverySnapshot) -> Result<(), SaveError> {
+        let id = snapshot.info.id.clone();
         let next_gen = self.generations.get(&id).copied().unwrap_or(0).checked_add(1).ok_or("recovery generation overflow")?;
         snapshot.generation = next_gen;
         let bytes = snapshot.encode_verified(MAX_BYTES)?;
@@ -308,12 +436,21 @@ impl WebStore {
         if !self.entries.contains_key(id) {
             return Err("no such recovery copy".into());
         }
-        self.acquire_lock(id).await?;
+        let newly_locked = self.acquire_lock(id).await?;
+        let res = self.load_locked(id).await;
+        if res.is_err() && newly_locked {
+            self.release_lock(id);
+        }
+        res
+    }
+
+    async fn load_locked(&mut self, id: &str) -> Result<RecoverySnapshot, String> {
         let db = open_db().await?;
         let store = db.transaction_with_str(STORE).map_err(js_err)?.object_store(STORE).map_err(js_err)?;
         let val = idb_done(&store.get(&JsValue::from_str(id)).map_err(js_err)?).await?;
         if val.is_undefined() || val.is_null() {
             self.entries.remove(id);
+            self.generations.remove(id);
             self.release_lock(id);
             return Err("no such recovery copy".into());
         }
@@ -329,7 +466,15 @@ impl WebStore {
         if !id_ok(id) {
             return Err("invalid recovery id".into());
         }
-        self.acquire_lock(id).await?;
+        let newly_locked = self.acquire_lock(id).await?;
+        let res = self.discard_locked(id).await;
+        if res.is_err() && newly_locked {
+            self.release_lock(id);
+        }
+        res
+    }
+
+    async fn discard_locked(&mut self, id: &str) -> Result<(), String> {
         let db = open_db().await?;
         let tx = db.transaction_with_str_and_mode(STORE, IdbTransactionMode::Readwrite).map_err(js_err)?;
         let store = tx.object_store(STORE).map_err(js_err)?;
@@ -428,6 +573,10 @@ async fn run_worker(jobs: JobChannel, events: mpsc::Sender<RecoveryEvent>, ctx: 
                 let r = store.discard(&id).await.map(|()| RecoveryOutcome::Discarded(id.clone()));
                 discard = Some(id);
                 r
+            }
+            RecoveryJob::Release(id) => {
+                store.release_lock(&id);
+                Ok(RecoveryOutcome::Done)
             }
         };
         if result.is_ok() {

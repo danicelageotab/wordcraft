@@ -2,6 +2,7 @@
 //! Desktop runs a filesystem worker thread (`desktop`); the browser runs an IndexedDB + Web Locks
 //! driver (`wordcraft-web`).
 
+use std::collections::VecDeque;
 use std::io::{self, Write};
 use std::path::Path;
 use std::sync::mpsc;
@@ -126,6 +127,9 @@ pub enum RecoveryJob {
     /// Delete a record: an open document's copy it no longer needs, a closed document's, or one
     /// from an earlier run that the user discarded (`None`).
     Discard(String, Option<u64>),
+    /// Release any backend lock held on `id` without deleting its stored snapshot (for example
+    /// when an in-flight restore is cancelled because the target blank document changed).
+    Release(String),
 }
 
 /// Successful completion payload from the recovery backend.
@@ -273,13 +277,25 @@ pub(crate) struct Recovery {
     alive: bool,
     /// Records of closed documents waiting to be deleted, and whether that is queued.
     closed: Vec<(String, bool)>,
+    /// Records whose backend lock must be released (e.g. cancelled restore) without deleting data.
+    released: VecDeque<String>,
     /// A loaded copy that replaces its (untouched blank) document once that document is active.
     pub held: Option<(Box<RecoverySnapshot>, RecoveryRequest)>,
 }
 
 impl Recovery {
     pub fn start_with(driver: BoxedRecoveryDriver) -> Self {
-        Self { driver, documents: Vec::new(), ready: false, busy: true, error: None, alive: true, closed: Vec::new(), held: None }
+        Self {
+            driver,
+            documents: Vec::new(),
+            ready: false,
+            busy: true,
+            error: None,
+            alive: true,
+            closed: Vec::new(),
+            released: VecDeque::new(),
+            held: None,
+        }
     }
 
     pub fn can_block(&self) -> bool {
@@ -297,9 +313,12 @@ impl Recovery {
         if self.busy {
             return Err("recovery is busy; try again when it finishes".into());
         }
+        let preserve_error = matches!(job, RecoveryJob::Release(_));
         self.driver.send(job)?;
         self.busy = true;
-        self.error = None;
+        if !preserve_error {
+            self.error = None;
+        }
         Ok(())
     }
 
@@ -346,11 +365,19 @@ impl Recovery {
 
     /// A closed document's record: deleted at the next chance, and not listed meanwhile.
     pub fn close(&mut self, id: String) {
+        self.released.retain(|c| c != &id);
         if !self.closed.iter().any(|(c, _)| *c == id) {
             self.closed.push((id, false));
         }
     }
 
+    /// Enqueue a backend lock release for `id` (e.g. after a cancelled restore) without deleting
+    /// the recovery record.
+    pub fn release(&mut self, id: String) {
+        if !self.released.iter().any(|c| c == &id) {
+            self.released.push_back(id);
+        }
+    }
     /// Records the open documents of this session don't hold any more but haven't deleted yet.
     pub fn closing(&self) -> impl Iterator<Item = &str> {
         self.closed.iter().map(|(id, _)| id.as_str())
@@ -398,6 +425,11 @@ impl Recovery {
     /// saving, password-protected) or a new copy of a dirty document whose interval has passed.
     pub fn tick<'a>(&mut self, docs: impl Iterator<Item = DocRecovery<'a>>, now: Instant) -> Result<(), String> {
         if self.busy || !self.ready || !self.alive {
+            return Ok(());
+        }
+        if let Some(id) = self.released.front().cloned() {
+            self.queue(RecoveryJob::Release(id))?;
+            self.released.pop_front();
             return Ok(());
         }
         if let Some(at) = self.closed.iter().position(|(_, queued)| !queued) {
@@ -457,7 +489,7 @@ impl Recovery {
         let now = Instant::now();
         let min = Duration::from_millis(100);
         let interval = self.driver.interval();
-        if self.closed.iter().any(|(_, queued)| !queued) || self.held.as_ref().is_some_and(|(_, r)| !r.replace) {
+        if !self.released.is_empty() || self.closed.iter().any(|(_, queued)| !queued) || self.held.as_ref().is_some_and(|(_, r)| !r.replace) {
             return Some(min);
         }
         docs.filter_map(|(wants_copy, rev, slot)| match (wants_copy, &slot.id) {
@@ -511,11 +543,13 @@ mod tests {
         next_id: u64,
         /// Simulates browser Web Locks held by another live tab.
         other_tab_locks: Vec<String>,
+        /// Simulates browser Web Locks currently held by this tab's worker.
+        held_locks: Vec<String>,
     }
 
     impl SharedMemStore {
         fn new() -> Arc<Mutex<Self>> {
-            Arc::new(Mutex::new(Self { records: BTreeMap::new(), next_id: 1, other_tab_locks: Vec::new() }))
+            Arc::new(Mutex::new(Self { records: BTreeMap::new(), next_id: 1, other_tab_locks: Vec::new(), held_locks: Vec::new() }))
         }
 
         fn inventory(&self) -> Vec<RecoveryInfo> {
@@ -557,6 +591,9 @@ mod tests {
                     s.generation = 1;
                     match s.encode_verified(MAX_BYTES) {
                         Ok(bytes) => {
+                            if !store.held_locks.contains(&s.info.id) {
+                                store.held_locks.push(s.info.id.clone());
+                            }
                             store.records.insert(s.info.id.clone(), bytes);
                             Ok(RecoveryOutcome::Done)
                         }
@@ -567,8 +604,19 @@ mod tests {
                     }
                 }
                 RecoveryJob::Scan => Ok(RecoveryOutcome::Done),
-                RecoveryJob::Load(id, req) => match store.records.get(&id) {
-                    Some(bytes) => RecoverySnapshot::decode_json(bytes, MAX_BYTES).map(|s| RecoveryOutcome::Loaded(Box::new(s), req)),
+                RecoveryJob::Load(id, req) => match store.records.get(&id).cloned() {
+                    Some(bytes) => {
+                        if !store.held_locks.contains(&id) {
+                            store.held_locks.push(id.clone());
+                        }
+                        match RecoverySnapshot::decode_json(&bytes, MAX_BYTES) {
+                            Ok(s) => Ok(RecoveryOutcome::Loaded(Box::new(s), req)),
+                            Err(e) => {
+                                store.held_locks.retain(|l| l != &id);
+                                Err(e)
+                            }
+                        }
+                    }
                     None => Err("no such recovery copy".into()),
                 },
                 RecoveryJob::Discard(id, doc_id) => {
@@ -578,8 +626,13 @@ mod tests {
                         Err("recovery copy is in use by another tab".into())
                     } else {
                         store.records.remove(&id);
+                        store.held_locks.retain(|l| l != &id);
                         Ok(RecoveryOutcome::Discarded(id))
                     }
+                }
+                RecoveryJob::Release(id) => {
+                    store.held_locks.retain(|l| l != &id);
+                    Ok(RecoveryOutcome::Done)
                 }
             };
             if outcome.is_ok() {
@@ -725,5 +778,36 @@ mod tests {
         settle(&mut tab2);
         assert_eq!(tab2.recovery_documents().len(), 1);
         assert_eq!(tab2.recovery_documents()[0].id, id);
+    }
+
+    #[test]
+    fn cancelled_restore_releases_lock_and_preserves_error() {
+        let store = SharedMemStore::new();
+        let mut tab1 = Session::new(Document::new());
+        tab1.enable_recovery_with(Box::new(AsyncMemDriver::new(Arc::clone(&store), Duration::from_secs(2))));
+        settle(&mut tab1);
+        tab1.run("text.insert", &json!({"text": "Saved before crash"})).unwrap();
+        tab1.flush_recovery_now();
+        settle(&mut tab1);
+        let id = store.lock().unwrap().records.keys().next().unwrap().clone();
+        drop(tab1);
+        store.lock().unwrap().held_locks.clear();
+
+        // Tab 2 starts on an untouched blank, requests restore, then edits before the tick lands.
+        let mut tab2 = Session::new(Document::new());
+        tab2.enable_recovery_with(Box::new(AsyncMemDriver::new(Arc::clone(&store), Duration::from_secs(2))));
+        settle(&mut tab2);
+        tab2.run("file.recover", &json!({"restore": id})).unwrap();
+        assert!(store.lock().unwrap().held_locks.contains(&id), "load acquires the record lock");
+
+        tab2.run("text.insert", &json!({"text": "User started typing"})).unwrap();
+        let restored = settle(&mut tab2);
+        assert!(!restored, "edited document must not be overwritten by cancelled restore");
+        assert_eq!(tab2.doc.plain_text(StoryRef::Body), "User started typing");
+        assert!(
+            tab2.recovery_error().is_some_and(|e| e.contains("Recovery cancelled")),
+            "cancellation error is preserved across background lock release"
+        );
+        assert!(!store.lock().unwrap().held_locks.contains(&id), "cancelled restore enqueues Release so the backend lock is not leaked");
     }
 }

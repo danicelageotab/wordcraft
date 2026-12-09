@@ -128,6 +128,7 @@ impl Session {
             self.path = None;
             self.file_name = None;
         } else {
+            r.release(id);
             r.error = Some("Recovery cancelled: the document changed while the copy was loading.".into());
             return false;
         }

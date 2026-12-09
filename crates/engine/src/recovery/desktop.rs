@@ -142,12 +142,13 @@ impl Store {
         file.try_lock().map_err(|e| format!("recovery copy is in use or cannot be locked: {e}"))?;
         Ok(file)
     }
-    fn acquire(&mut self, id: &str) -> Result<(), String> {
+    fn acquire(&mut self, id: &str) -> Result<bool, String> {
         if !self.locks.contains_key(id) {
             let lock = self.lock(id)?;
             self.locks.insert(id.to_string(), lock);
+            return Ok(true);
         }
-        Ok(())
+        Ok(false)
     }
     fn scan(&mut self) -> Result<(), String> {
         let mut entries = BTreeMap::new();
@@ -283,8 +284,12 @@ impl Store {
         if !self.entries.contains_key(id) {
             return Err("no such recovery copy".into());
         }
-        self.acquire(id)?;
-        read_snapshot(&self.entries.get(id).ok_or("no such recovery copy")?.path)
+        let acquired = self.acquire(id)?;
+        let res = read_snapshot(&self.entries.get(id).ok_or("no such recovery copy")?.path);
+        if res.is_err() && acquired {
+            self.locks.remove(id);
+        }
+        res
     }
     fn discard(&mut self, id: &str) -> Result<(), String> {
         if !id_ok(id) {
@@ -415,6 +420,10 @@ fn run_desktop_worker(root: PathBuf, jobs: mpsc::Receiver<RecoveryJob>, events: 
                 let r = store.discard(&id).map(|()| RecoveryOutcome::Discarded(id.clone()));
                 discard = Some(id);
                 r
+            }
+            RecoveryJob::Release(id) => {
+                store.locks.remove(&id);
+                Ok(RecoveryOutcome::Done)
             }
         };
         if result.is_ok() {

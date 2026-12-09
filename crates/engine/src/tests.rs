@@ -17094,3 +17094,28 @@ fn opening_open_document_files_reports_section_conversion_errors_without_replaci
         assert_eq!(text(&s), "Incoming document", "{name}");
     }
 }
+
+#[test]
+fn split_view_toggles_and_new_window_gates_on_window_availability() {
+    let mut s = Session::new(wordcraft_doc::Document::from_text("hello"));
+    assert!(!s.view.split);
+    assert_eq!(run(&mut s, "view.split", json!({}))["value"], true);
+    assert!(s.view.split);
+    assert_eq!(run(&mut s, "view.state", json!({}))["split"], true);
+    assert_eq!(run(&mut s, "view.split", json!({"value": false}))["value"], false);
+    assert!(!s.view.split);
+    assert_eq!(run(&mut s, "view.split", json!({"value": true}))["value"], true);
+    assert!(s.view.split);
+
+    // Split is disabled in Read Mode.
+    run(&mut s, "view.readMode", json!({}));
+    assert!(s.why_disabled("view.split").is_some());
+    run(&mut s, "view.printLayout", json!({}));
+    assert!(s.why_disabled("view.split").is_none());
+
+    // New Window is disabled when the host has only one window (web/CLI/MCP), enabled on desktop.
+    assert!(!s.windows.available);
+    assert!(s.why_disabled("view.newWindow").is_some());
+    s.windows.available = true;
+    assert!(s.why_disabled("view.newWindow").is_none());
+}

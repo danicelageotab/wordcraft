@@ -267,6 +267,19 @@ fn an_added_font_is_listed_resolved_and_measured() {
 }
 
 #[test]
+fn user_font_blobs_tracks_added_and_removed_fonts() {
+    let db = db();
+    assert!(db.user_font_blobs().is_empty());
+    let bytes = renamed("SourceSans3-Regular.ttf", FAMILY);
+    db.install_font("Userfont-Regular.ttf", &bytes).unwrap();
+    let blobs = db.user_font_blobs();
+    assert_eq!(blobs.len(), 1);
+    assert_eq!(blobs[0].1.as_slice(), bytes.as_slice());
+    db.remove_user_font(FAMILY).unwrap();
+    assert!(db.user_font_blobs().is_empty());
+}
+
+#[test]
 fn the_bundled_baseline_is_never_replaced() {
     let db = db();
     let before = db.face("Source Sans 3", "Regular").id();

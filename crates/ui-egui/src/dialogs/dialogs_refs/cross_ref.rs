@@ -16,8 +16,18 @@ use crate::WordApp;
 use crate::dialogs::host::{Asks, DialogHooks, FormHost, WordForm, open_form_with};
 
 /// Reference types: (`insert.crossReference`'s `to`, label).
-const REF_TYPES: [(&str, &str); 5] =
-    [("heading", "Heading"), ("bookmark", "Bookmark"), ("equation", "Equation"), ("figure", "Figure"), ("table", "Table")];
+const REF_TYPES: [(&str, &str); 6] = [
+    ("numberedItem", "Numbered item"),
+    ("heading", "Heading"),
+    ("bookmark", "Bookmark"),
+    ("equation", "Equation"),
+    ("figure", "Figure"),
+    ("table", "Table"),
+];
+
+fn default_show(to: &str) -> &'static str {
+    if to == "numberedItem" { "number" } else { "text" }
+}
 
 /// The Reference types to pick from: [`REF_TYPES`], then each caption label of the person's own
 /// (Insert Caption › New Label, or already in the document's captions) as `label:<Name>` (#2940).
@@ -56,10 +66,10 @@ fn refresh(app: &mut WordApp, id: DialogId) {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct CrossRefForm {
-    /// `heading`, `bookmark`, `equation`, `figure`, `table`, or `label:<Name>` for a caption label
-    /// of the person's own.
+    /// `numberedItem`, `heading`, `bookmark`, `equation`, `figure`, `table`, or `label:<Name>` for
+    /// a caption label of the person's own.
     pub to: String,
-    /// `text`, `page`, `number` or `aboveBelow`.
+    /// `text`, `page`, `number`, `numberNoContext`, `numberFullContext` or `aboveBelow`.
     pub show: String,
     /// The document's targets of this type.
     pub targets: Vec<String>,
@@ -70,7 +80,7 @@ pub struct CrossRefForm {
 
 impl CrossRefForm {
     pub fn read(app: &WordApp, to: &str) -> CrossRefForm {
-        let mut form = CrossRefForm { to: to.to_string(), show: "text".into(), targets: Vec::new(), selected: None, types: Vec::new() };
+        let mut form = CrossRefForm { to: to.to_string(), show: default_show(to).into(), targets: Vec::new(), selected: None, types: Vec::new() };
         form.refresh(ref_types(app), targets_of(app, to));
         form
     }
@@ -94,16 +104,43 @@ impl CrossRefForm {
     /// What can be inserted for this type: (`show`, label).
     pub fn shows(&self) -> &'static [(&'static str, &'static str)] {
         match self.to.as_str() {
-            "heading" => &[("text", "Heading text"), ("page", "Page number"), ("aboveBelow", "Above/below")],
-            "bookmark" => &[("text", "Bookmark text"), ("page", "Page number"), ("aboveBelow", "Above/below")],
+            "numberedItem" => &[
+                ("number", "Paragraph number"),
+                ("numberNoContext", "Paragraph number (no context)"),
+                ("numberFullContext", "Paragraph number (full context)"),
+                ("text", "Paragraph text"),
+                ("page", "Page number"),
+                ("aboveBelow", "Above/below"),
+            ],
+            "heading" => &[
+                ("text", "Heading text"),
+                ("page", "Page number"),
+                ("number", "Heading number"),
+                ("numberNoContext", "Heading number (no context)"),
+                ("numberFullContext", "Heading number (full context)"),
+                ("aboveBelow", "Above/below"),
+            ],
+            "bookmark" => &[
+                ("text", "Bookmark text"),
+                ("page", "Page number"),
+                ("number", "Paragraph number"),
+                ("numberNoContext", "Paragraph number (no context)"),
+                ("numberFullContext", "Paragraph number (full context)"),
+                ("aboveBelow", "Above/below"),
+            ],
             _ => &[("text", "Entire caption"), ("number", "Only label and number"), ("page", "Page number"), ("aboveBelow", "Above/below")],
         }
     }
 
     /// `insert.crossReference` parameters, or `None` with nothing picked.
     pub fn params(&self) -> Option<Value> {
-        let target = self.targets.get(self.selected?)?;
-        Some(json!({"to": self.to, "target": target, "show": self.show}))
+        let idx = self.selected?;
+        let target = self.targets.get(idx)?;
+        if self.targets.iter().filter(|t| *t == target).count() > 1 {
+            Some(json!({"to": self.to, "target": target, "show": self.show, "index": idx}))
+        } else {
+            Some(json!({"to": self.to, "target": target, "show": self.show}))
+        }
     }
 }
 
@@ -141,6 +178,7 @@ impl WordForm for CrossRefForm {
         {
             // The pass before the next one lists the new type's targets (`refresh`).
             self.to = to;
+            self.show = default_show(&self.to).into();
             self.targets.clear();
             self.selected = None;
         }

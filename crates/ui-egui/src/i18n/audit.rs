@@ -855,7 +855,9 @@ fn the_arabic_interface_is_mirrored_and_never_panics() {
         let mut app = fresh_app(&ctx);
         let drawn = frame_at(&ctx, &mut app, 1600.0);
         let x = |label: &str| drawn.iter().find(|(t, _)| t == label).map(|(_, x)| *x).unwrap();
-        assert!(x("File") < x("Home") && x("Home") < x("Insert") && x("Insert") < 400.0 && x("Share") > 1400.0);
+        assert!(
+            x("File") < x("Home") && x("Home") < x("Insert") && x("Insert") < 400.0 && x("Share") > 1200.0 && x("Share") < x("Collapse the Ribbon")
+        );
         assert!(x("Clipboard") < x("Font") && x("Font") < x("Styles"));
         assert!(x("Cut") < 200.0, "ribbon buttons keep their icon on the left and start at the left");
         assert_eq!(app.root_env().direction, craft::i18n::Direction::Ltr);

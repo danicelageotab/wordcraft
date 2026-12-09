@@ -252,6 +252,30 @@ fn characters_the_math_font_lacks_fall_back() {
     }
 }
 
+/// GEOAPP-1998: a character the text font lacks in normal text (`m:nor`) is drawn from a
+/// fallback font, as in body text, not as a missing-glyph box.
+#[test]
+fn normal_text_characters_the_text_font_lacks_fall_back() {
+    crate::test_fonts();
+    let text_face = wordcraft_fonts::word::resolve(&rc().font, false, false).face;
+    let Some(c) =
+        ['∈', '⊂', '∝', '∠', 'ℏ'].into_iter().find(|c| !text_face.covers(*c) && FontDb::global().fallback_for(*c, text_face.id()).is_some())
+    else {
+        return; // The text font covers every candidate, or no fallback font is installed.
+    };
+    let mut run = MRun::new(format!("a{c}b {c}"));
+    run.nor = true;
+    let m = layout_equation(&Math { nodes: vec![MNode::Run(run)], ..Default::default() }, "", &rc(), false, 400.0, &MathProps::default(), &mut 0);
+    let mut faces = Vec::new();
+    for it in &m.items {
+        if let MItem::Glyphs { face, glyphs, text, .. } = it {
+            assert!(glyphs.iter().all(|g| g.0 != 0), "{c:?} drew a missing glyph in {text:?}");
+            faces.push(face.id());
+        }
+    }
+    assert!(faces.contains(&text_face.id()) && faces.iter().any(|f| *f != text_face.id()), "text and fallback faces: {faces:?}");
+}
+
 #[test]
 fn caret_slots_cover_every_position() {
     crate::test_fonts();

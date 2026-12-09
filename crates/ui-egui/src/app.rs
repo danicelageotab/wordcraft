@@ -404,9 +404,11 @@ impl WordApp {
         // A script, an agent or a later result may have made another document the active one.
         self.sync_document();
         let document = self.session.document_id();
-        self.session.recovery_tick();
-        if self.session.document_id() != document {
+        let restored = self.session.recovery_tick();
+        if restored || self.session.document_id() != document {
+            self.no_document = None;
             self.ui.backstage = false;
+            self.autosave_path = None;
             self.sync_document();
         }
         if !self.recovery_seen && self.session.recovery_ready() {

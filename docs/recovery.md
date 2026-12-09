@@ -1,6 +1,6 @@
 # Local document recovery
 
-Desktop WordCraft periodically keeps a local copy of unsaved work, including new drafts.
+Desktop and browser WordCraft periodically keep a local copy of unsaved work, including new drafts.
 File › Recover lists available copies. The page opens at startup when copies are found,
 unless a document was explicitly created or opened before the startup scan completed.
 In particular, a window launched for New/Open keeps the requested document visible;
@@ -110,3 +110,15 @@ all repository CI gates; no daily-driver recovery folder or native app is operat
 The desktop host chooses the private recovery profile. Recovery commands accept known
 snapshot IDs, never file paths or a profile override. This internal store is separate from
 the automation roots that constrain opening and saving user documents.
+
+## Browser recovery (`wordcraft-web`)
+
+In the browser (standalone and embedded in a host shell such as GeoSuite), WordCraft enables local
+recovery automatically using the same Version 1 `RecoverySnapshot` JSON format stored in a dedicated
+IndexedDB database (`wordcraft-recovery`, object store `snapshots`). Each active record acquires an
+exclusive Web Lock (`wordcraft-recovery:<id>`) that the browser releases automatically if the tab
+closes or crashes, preventing live tabs from listing, overwriting, or discarding one another's
+active copies. Dirty documents snapshot on a 2-second cadence and request an immediate flush on
+`visibilitychange` (hidden), `pagehide`, and `beforeunload`. Restoring replaces an untouched blank
+document (or opens beside an existing document), clears any earlier file path/name and AutoSave
+permission, and discards the recovery copy once the document is saved or explicitly closed.

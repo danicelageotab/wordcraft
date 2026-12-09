@@ -369,7 +369,7 @@ pub(crate) fn go_to_page(app: &mut WordApp, id: &str) {
 
 /// The Backstage pages that work while no document is open (#1129).
 fn works_without_document(page: &str) -> bool {
-    matches!(page, "home" | "new" | "open" | "options")
+    matches!(page, "home" | "new" | "open" | "recover" | "options")
 }
 
 /// The built-in templates in gallery order: display label and the `file.new` template id.

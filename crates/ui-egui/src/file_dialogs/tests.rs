@@ -1118,3 +1118,77 @@ fn web_save_as_and_template_dialogs_route_through_browser_save() {
     let _ = a.save_as(AfterSave::AutoSave);
     assert!(!a.autosaves(), "browser Save As must not enable native AutoSave");
 }
+
+/// GEOAPP-2004: in browser mode (`browser_saves()`), `export_dialog`, `print_pdf_dialog`, and
+/// `file.printPdf` route through `Files::save` with `save_as: false` instead of `Files::pick`
+/// (which browsers answer `Unavailable`), preserve the document's file/dirty state, and honor
+/// the active `PrintPage` settings.
+#[test]
+fn web_export_and_print_pdf_dialogs_route_through_browser_save() {
+    let files = Arc::new(ScriptedFiles::new().in_browser().saving_suggested());
+    let mut a = app_over(&files, wordcraft_doc::Document::from_text("Page one"));
+    a.run("insert.pageBreak", json!({})).unwrap();
+    a.run("text.insert", json!({"text": "Page two"})).unwrap();
+    a.session.path = Some(PathBuf::from("Quarterly Report.docx"));
+    a.session.dirty = true;
+    let revision = a.session.doc.core.revision;
+
+    // File > Export > PDF routes through Files::save as a copy (save_as: false).
+    a.ui.backstage = true;
+    a.ui.backstage_page = "export".into();
+    a.export_dialog("pdf");
+    assert!(!a.file_dialog_open(), "browser export_dialog does not leave a pick dialog open");
+    assert!(!a.ui.backstage, "browser export_dialog closes Backstage once handed to Files::save");
+    let req = files.requests().pop().expect("export_dialog(pdf) should invoke Files::save");
+    assert!(!req.save_as, "export copy must send save_as: false");
+    assert_eq!(req.file_name.as_deref(), Some("Quarterly Report.pdf"));
+    let pdf_bytes = files.file(std::path::Path::new("Quarterly Report.pdf")).expect("exported PDF bytes");
+    assert!(pdf_bytes.starts_with(b"%PDF-"), "exported PDF must have PDF header");
+    assert!(a.session.dirty, "export leaves unsaved changes intact");
+    assert_eq!(a.session.path.as_deref(), Some(std::path::Path::new("Quarterly Report.docx")));
+    assert_eq!(a.session.doc.core.revision, revision, "export leaves save stamps intact");
+
+    // Exporting a copy in the open document's own format disambiguates its name so copy_save accepts it.
+    a.ui.backstage = true;
+    a.ui.backstage_page = "export".into();
+    a.export_dialog("docx");
+    assert!(!a.ui.backstage, "browser DOCX copy export closes Backstage");
+    let req = files.requests().pop().expect("export_dialog(docx) should invoke Files::save");
+    assert!(!req.save_as, "DOCX copy export must send save_as: false");
+    assert_eq!(req.file_name.as_deref(), Some("Quarterly Report (copy).docx"));
+    let copy_bytes = files.file(std::path::Path::new("Quarterly Report (copy).docx")).expect("exported DOCX copy bytes");
+    assert!(copy_bytes.starts_with(b"PK"), "DOCX copy should be a valid zip package");
+    assert!(a.session.dirty, "DOCX copy export keeps unsaved changes");
+    assert_eq!(a.session.path.as_deref(), Some(std::path::Path::new("Quarterly Report.docx")));
+
+    // File > Print > Save these pages as PDF… honors PrintPage settings (range/pages) and routes through Files::save.
+    a.print.settings.range = "custom".into();
+    a.print.settings.pages = "2".into();
+    a.ui.backstage = true;
+    a.ui.backstage_page = "print".into();
+    a.print_pdf_dialog();
+    assert!(!a.file_dialog_open(), "browser print_pdf_dialog does not leave a pick dialog open");
+    assert!(!a.ui.backstage, "browser print_pdf_dialog closes Backstage once handed to Files::save");
+    let req = files.requests().pop().expect("print_pdf_dialog should invoke Files::save");
+    assert!(!req.save_as, "print PDF must send save_as: false");
+    assert_eq!(req.file_name.as_deref(), Some("Quarterly Report.pdf"));
+    let single_page_pdf = files.file(std::path::Path::new("Quarterly Report.pdf")).expect("printed PDF bytes");
+    assert!(single_page_pdf.starts_with(b"%PDF-"), "printed PDF must have PDF header");
+    assert_ne!(single_page_pdf, pdf_bytes, "custom page range 2 should differ from full 2-page export");
+
+    // Direct file.printPdf command in browser mode appends .pdf if missing and returns print metadata.
+    let res = a.execute("file.printPdf", json!({"path": "subset", "range": "custom", "pages": "2"})).unwrap();
+    assert_eq!(res["downloaded"], "subset.pdf");
+    assert_eq!(res["pages"], 1);
+    assert_eq!(res["chosen"], 1);
+    assert!(files.file(std::path::Path::new("subset.pdf")).is_some_and(|b| b.starts_with(b"%PDF-")));
+
+    // Invalid print range stays on the Print page and surfaces the error on the page.
+    a.print.settings.range = "custom".into();
+    a.print.settings.pages = "99".into();
+    a.ui.backstage = true;
+    a.ui.backstage_page = "print".into();
+    a.print_pdf_dialog();
+    assert!(a.ui.backstage, "failed print PDF stays on the Print page");
+    assert!(!a.export_error.is_empty(), "failed print PDF shows the error on the Print page");
+}

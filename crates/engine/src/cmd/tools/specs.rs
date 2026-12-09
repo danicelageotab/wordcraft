@@ -291,53 +291,15 @@ pub fn specs() -> Vec<CommandSpec> {
                 &json!({"kind": p::str(v, "kind").unwrap_or("all"), "width": p::f32(v, "width").unwrap_or(0.5), "color": p::str(v, "color")}),
             )
         }),
-        CommandSpec::new("para.setNumberingValue", "Set Numbering Value", "Home › Paragraph › Numbering", |s, v| {
-            let value = p::u64(v, "value").unwrap_or(1).clamp(0, 100_000) as u32;
-            let f = s.sel.focus.clone();
-            let n = s
-                .doc
-                .para_at(&f)
-                .and_then(|x| x.props.numbering)
-                .filter(|n| n.num != 0)
-                .ok_or_else(|| CmdError::Failed("not in a numbered list".into()))?;
-            let new = Arc::make_mut(&mut s.doc.numbering).restart(n.num).ok_or_else(|| CmdError::Failed("bad list".into()))?;
-            if let Some(num) = Arc::make_mut(&mut s.doc.numbering).nums.iter_mut().find(|x| x.id == new) {
-                num.start_overrides = vec![(n.level, value)];
-            }
-            let paths: Vec<_> = s.doc.para_paths(f.story).into_iter().filter(|q| *q >= f.path).collect();
-            for path in paths {
-                let para = s.doc.para_mut(f.story, &path)?;
-                match para.props.numbering {
-                    Some(x) if x.num == n.num => para.props.numbering = Some(NumRef { num: new, level: x.level }),
-                    _ => break,
-                }
-                para.touch();
-            }
-            sel_result(s)
-        })
-        .params(r#"{"value": n}"#),
         CommandSpec::new("para.defineBullet", "Define New Bullet", "Home › Paragraph › Bullets", crate::cmd::lists::define_bullet).params(
             r#"{"char"?: one character (default ★), "font"?: family (the bullet's own font; "" = the text's), "size"?: pt, "bold"?: bool, "italic"?: bool, "color"?: "RRGGBB" | "auto", "align"?: "left|center|right"} (the selected paragraphs get a list of their own; each keeps its level)"#,
         ),
-        CommandSpec::new("para.defineNumber", "Define New Number Format", "Home › Paragraph › Numbering", |s, v| {
-            let fmt = wordcraft_doc::section::NumFormat::from_ooxml(p::str(v, "format").unwrap_or("decimal"));
-            let text = p::str(v, "text").unwrap_or("%1.").to_string();
-            let start = p::u64(v, "start").unwrap_or(1).min(100_000) as u32;
-            let id = Arc::make_mut(&mut s.doc.numbering).try_add_list(wordcraft_doc::ListKind::Numbered)?;
-            if let Some(a) = s.doc.numbering.abstract_of(id).map(|a| a.id)
-                && let Some(abs) = Arc::make_mut(&mut s.doc.numbering).abstracts.iter_mut().find(|x| x.id == a)
-                && let Some(l) = abs.levels.first_mut()
-            {
-                l.format = fmt;
-                l.text = text;
-                l.start = start;
-            }
-            crate::cmd::para::fmt(s, &|pp| {
-                pp.numbering = Some(NumRef { num: id, level: 0 });
-                pp.style = Some("ListParagraph".into());
-            })
-        })
-        .params(r#"{"format": "decimal|upperRoman|lowerLetter…", "text"?: "%1.", "start"?: n}"#),
+        CommandSpec::new("para.defineNumber", "Define New Number Format", "Home › Paragraph › Numbering", crate::cmd::lists::define_number).params(
+            r#"{"format"?: "decimal|upperRoman|lowerLetter…", "text"?: "%1.", "start"?: n, "font"?: family | null ("" or null = inherit), "size"?: pt | null, "bold"?: bool | null, "italic"?: bool | null, "underline"?: bool | style | null, "strike"?: bool | null, "color"?: "RRGGBB" | "auto" | null, "align"?: "left|center|right"}"#,
+        ),
+        CommandSpec::new("select.listLabel", "Select List Number", "Home › Paragraph", crate::cmd::lists::select_list_label)
+            .params(r#"{"pos"?: Pos, "num"?: u32, "level"?: u8, "clear"?: bool} (selects a list's numbering at one level so Font formatting commands style the numbers)"#)
+            .pure(),
         CommandSpec::new("review.language", "Language", "Review › Language", language).params(
             r#"{"lang"?: "en-US|en-GB|pl-PL|fr-FR|…" (BCP 47; default en-US), "noProof"?: bool, "detect"?: bool (detect language automatically, a preference), "default"?: bool (also the document's default and the saved language for future blank documents), "scope"?: "selection" (default) | "document" (every run and paragraph mark of every story: body, headers, footers, notes, comments, text boxes, tables, glossary (skipped while Track Changes and Track Formatting are on); one undo step, selection unchanged; returns the caret, "scope":"document" and "glossarySkipped":true when the glossary was skipped)}"#,
         ),
@@ -345,12 +307,43 @@ pub fn specs() -> Vec<CommandSpec> {
             .params(r#"{"lang": "en-US|en-GB|pl-PL|nl-NL|…" (BCP 47)} — only the saved default proofing language, what future blank documents are written in, as Options › Language › Set as default does; the open document, the selection and the undo history don't change. Returns {"preferred": tag}."#)
             .pure(),
         CommandSpec::new("review.showMarkup", "Show Markup", "Review › Tracking", |s, v| {
-            use wordcraft_layout::display::MarkupView;
-            let shown = p::bool(v, "value").unwrap_or(s.view.markup == MarkupView::NoMarkup);
-            s.view.markup = if shown { MarkupView::All } else { MarkupView::NoMarkup };
+            use wordcraft_layout::display::{BalloonMode, MarkupView};
+            let mut m = s.prefs.markup.clone();
+            let mut filtered = false;
+            for (k, f) in [
+                ("comments", &mut m.comments),
+                ("ink", &mut m.ink),
+                ("insertionsDeletions", &mut m.insertions_deletions),
+                ("formatting", &mut m.formatting),
+            ] {
+                if let Some(b) = p::bool(v, k) {
+                    *f = b;
+                    filtered = true;
+                }
+            }
+            if let Some(x) = p::str(v, "balloons") {
+                m.balloons = BalloonMode::parse(x).ok_or_else(|| CmdError::Params("`balloons`: revisions|inline|commentsAndFormatting".into()))?;
+                filtered = true;
+            }
+            if let Some(shown) = p::bool(v, "value") {
+                s.view.markup = if shown { MarkupView::All } else { MarkupView::NoMarkup };
+            } else if !filtered {
+                s.view.markup = if s.view.markup == MarkupView::NoMarkup { MarkupView::All } else { MarkupView::NoMarkup };
+            }
+            if m != s.prefs.markup {
+                s.prefs.markup = m;
+            }
             s.relayout();
-            Ok(json!({"value": shown}))
+            Ok(json!({
+                "value": s.view.markup != MarkupView::NoMarkup,
+                "comments": s.prefs.markup.comments,
+                "ink": s.prefs.markup.ink,
+                "insertionsDeletions": s.prefs.markup.insertions_deletions,
+                "formatting": s.prefs.markup.formatting,
+                "balloons": s.prefs.markup.balloons.name(),
+            }))
         })
+        .params(r#"{"value"?: bool (All Markup / No Markup), "comments"?: bool, "ink"?: bool, "insertionsDeletions"?: bool, "formatting"?: bool, "balloons"?: "revisions|inline|commentsAndFormatting"}"#)
         .pure(),
         CommandSpec::new("review.editor", "Editor", "Home › Editor", |s, v| s.run("review.spelling", v)).pure(),
         CommandSpec::new("select.similar", "Select Text with Similar Formatting", "Home › Editing › Select", select_similar).pure(),

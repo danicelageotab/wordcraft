@@ -140,6 +140,7 @@ impl WordApp {
             from_key_paste: false,
             pending_paste_command: None,
             paste_arrived_handled: false,
+            pending_sticky_painter: false,
             read_aloud_error: None,
             autosave_path: None,
             autosave_choice: None,

@@ -101,9 +101,9 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("view.pageWidth", "Page Width", "View › Zoom", |s, _| zoom(s, &json!({"value": "pageWidth"}))).pure(),
         CommandSpec::new("view.darkMode", "Switch Modes", "View › Dark Mode", |s, v| toggle(s, v, |x| &mut x.dark_mode)).pure(),
         // The interface theme itself (light, dark, or follow the OS), next to dark pages (#1861).
-        // The session can't paint: like split and new windows, this queues a request the front
-        // end applies to its theme setting (which persists per user). Without a value it toggles
-        // light and dark, as the manual switch did.
+        // The session can't paint: like new windows, this queues a request the front end applies
+        // to its theme setting (which persists per user). Without a value it toggles light and
+        // dark, as the manual switch did.
         CommandSpec::new("view.interfaceTheme", "Interface Theme", "View › Dark Mode", |s, v| match v.get("value") {
             None => {
                 s.push_ui_request(json!({"toggle": "interfaceTheme"}));
@@ -143,16 +143,16 @@ pub fn specs() -> Vec<CommandSpec> {
             s.push_ui_request(json!({"open": "newWindow"}));
             sel_result(s)
         })
+        .when(windows_available)
         .pure(),
         CommandSpec::new("view.switchWindows", "Switch Windows", "View › Window", switch_windows)
             .params(r#"{"id"?: n (make this open document the active one), "window"?: n (make this open window the active one)} → {"documents": [{"id", "title", "path", "dirty", "active"}]} in the order they were opened"#)
             .pure(),
-        CommandSpec::new("view.split", "Split", "View › Window", |s, _| {
-            s.push_ui_request(json!({"toggle": "split"}));
-            sel_result(s)
-        })
-        .key("Mod+Alt+S")
-        .pure(),
+        CommandSpec::new("view.split", "Split", "View › Window", |s, v| toggle(s, v, |x| &mut x.split))
+            .params(r#"{"value"?: bool}"#)
+            .key("Mod+Alt+S")
+            .when(|s| if s.view.read_mode { Some("Split isn't available in Read Mode") } else { None })
+            .pure(),
         // View › Window across WordCraft windows (#322): the desktop app's native windows
         // perform these (see `Windows`), elsewhere they are disabled.
         CommandSpec::new("view.arrangeAll", "Arrange All", "View › Window", |s, _| {

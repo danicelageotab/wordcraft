@@ -1,4 +1,4 @@
-use super::doc_state::{CellRange, EDIT_MARKS, Selection};
+use super::doc_state::{CellRange, EDIT_MARKS, ListLabelSelection, Selection};
 use super::{CharProps, Document, PartKind, Path, Pos, Session, StoryRef, ViewMode, untitled_name};
 
 impl Session {
@@ -286,7 +286,21 @@ impl Session {
     /// back does not bring it back (#6518). Assigning [`Self::sel`] directly skips this.
     pub fn set_selection(&mut self, sel: Selection) {
         self.sel = sel;
+        self.list_label = None;
         self.drop_stale_carried();
+    }
+
+    /// The active list-label selection, when it still matches the current caret and a live list
+    /// level on that paragraph.
+    pub fn list_label_selection(&self) -> Option<ListLabelSelection> {
+        let ll = self.list_label.as_ref()?;
+        if ll.sel != self.sel {
+            return None;
+        }
+        self.doc.numbering.level(ll.num, ll.level)?;
+        let para = self.doc.para_at(&ll.sel.focus)?;
+        let nr = self.doc.styles.resolve_para(&para.props).numbering.filter(|n| n.num != 0)?;
+        (nr.num == ll.num && nr.level == ll.level).then(|| ll.clone())
     }
 
     /// Drop formatting Backspace carried over, wherever the caret is: it is for typing, and a

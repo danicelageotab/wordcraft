@@ -349,12 +349,21 @@ impl WordApp {
                 r
             }
             AfterPick::PrintPdf { settings } => {
-                let Some(path) = picked else { return Ok(json!({"cancelled": true})) };
+                let Some(path) = picked else {
+                    self.clear_export_error();
+                    return Ok(json!({"cancelled": true}));
+                };
                 let mut params = settings;
                 params["path"] = json!(path);
                 let r = self.run("file.printPdf", params);
-                if r.is_ok() {
-                    self.status(crate::i18n::fmt(tl!("Exported {path}"), &[("path", &interface_path(&path))]));
+                match &r {
+                    Ok(_) => {
+                        self.clear_export_error();
+                        self.status(crate::i18n::fmt(tl!("Exported {path}"), &[("path", &interface_path(&path))]));
+                    }
+                    Err(e) => {
+                        self.fail_export(e.clone());
+                    }
                 }
                 r
             }
@@ -383,11 +392,7 @@ impl WordApp {
         // `fail_save_as` reaches both.
         let saved = matches!(&result, Some(Ok(v)) if v.get("saved").and_then(Value::as_bool) == Some(true) || v.get("downloaded").is_some());
         if saved {
-            self.ui.backstage = false;
-            if let Some(ctx) = self.ctx.clone() {
-                self.canvas.focus_page(&ctx);
-            }
-            self.canvas.focus_page_after_pass();
+            self.close_backstage_to_page();
             self.clear_save_as_error();
         }
         match after {
@@ -410,6 +415,15 @@ impl WordApp {
             // PLAN(shell-w8): sh.A7 continue_after_save
             AfterSave::Closing => self.continue_after_save(result, saved),
         }
+    }
+
+    /// Return from Backstage to the document canvas and restore keyboard focus to the page.
+    fn close_backstage_to_page(&mut self) {
+        self.ui.backstage = false;
+        if let Some(ctx) = self.ctx.clone() {
+            self.canvas.focus_page(&ctx);
+        }
+        self.canvas.focus_page_after_pass();
     }
 
     /// Ask where to save, then save there (File › Save As).
@@ -521,6 +535,27 @@ impl WordApp {
 
     /// File › Export: ask where to save a copy in this format, then write it.
     pub(crate) fn export_dialog(&mut self, ext: &str) {
+        // Browsers have no path-returning save dialog (`BrowserFiles::pick` returns Unavailable):
+        // serialize the copy and hand it straight to `Files::save` with `save_as: false` so the
+        // browser save picker or host page (e.g. GeoSuite) saves the exported file (GEOAPP-2004).
+        if self.browser_saves() {
+            if self.file_dialog_open() {
+                self.status(tl!("A file dialog is already open."));
+                return;
+            }
+            let file_ext = crate::print_page::export_file_ext(ext);
+            let mut name = format!("{}.{}", self.title_stem(), file_ext);
+            // A copy must not share the open document's file name (`copy_save` refuses it so a
+            // host page cannot mistake an exported copy for an overwrite of the open file).
+            let opened = self.session.path.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().to_string());
+            if opened.as_deref() == Some(name.as_str()) {
+                name = format!("{} (copy).{file_ext}", self.title_stem());
+            }
+            if self.finish_pick(AfterPick::Export { ext: ext.to_string() }, Some(name)).is_ok() {
+                self.close_backstage_to_page();
+            }
+            return;
+        }
         let req = self.export_request(ext);
         // A refusal or failure is reported by `finish_pick` itself (Export page and status bar).
         let _ = self.ask_file(req, AfterPick::Export { ext: ext.to_string() });
@@ -542,7 +577,19 @@ impl WordApp {
     /// settings choose.
     pub(crate) fn print_pdf_dialog(&mut self) {
         let name = format!("{}.pdf", self.title_stem());
-        let settings = self.ui.print.params();
+        let settings = self.print.settings.params();
+        // Browsers have no path-returning save dialog (`BrowserFiles::pick` returns Unavailable):
+        // run `file.printPdf` directly so it routes through `Files::save` with `save_as: false` (GEOAPP-2004).
+        if self.browser_saves() {
+            if self.file_dialog_open() {
+                self.status(tl!("A file dialog is already open."));
+                return;
+            }
+            if self.finish_pick(AfterPick::PrintPdf { settings }, Some(name)).is_ok() {
+                self.close_backstage_to_page();
+            }
+            return;
+        }
         let req = PickRequest::save("export").file_name(name).suggested_extension("pdf").filter(tl!("PDF"), &["pdf"]);
         let _ = self.ask_file(req, AfterPick::PrintPdf { settings });
     }

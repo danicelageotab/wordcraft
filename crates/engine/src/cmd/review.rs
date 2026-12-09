@@ -47,9 +47,9 @@ pub fn specs() -> Vec<CommandSpec> {
         .params(r#"{"value"?: bool (omit to toggle)}"#)
         .key("Mod+Shift+E"),
         CommandSpec::new("review.acceptAll", "Accept All Changes", "Review › Changes", |s, v| resolve_all_then(s, v, true))
-            .params(r#"{"stopTracking"?: bool (also turn Track Changes off)}"#),
+            .params(r#"{"stopTracking"?: bool (also turn Track Changes off), "shownOnly"?: bool (default false; true resolves only markup types shown by Show Markup)}"#),
         CommandSpec::new("review.rejectAll", "Reject All Changes", "Review › Changes", |s, v| resolve_all_then(s, v, false))
-            .params(r#"{"stopTracking"?: bool (also turn Track Changes off)}"#),
+            .params(r#"{"stopTracking"?: bool (also turn Track Changes off), "shownOnly"?: bool (default false; true resolves only markup types shown by Show Markup)}"#),
         CommandSpec::new("review.accept", "Accept", "Review › Changes", |s, v| resolve_sel_then(s, v, true))
             .params(r#"{"next"?: bool (then select the next change)}"#),
         CommandSpec::new("review.reject", "Reject", "Review › Changes", |s, v| resolve_sel_then(s, v, false))
@@ -87,7 +87,9 @@ pub fn specs() -> Vec<CommandSpec> {
             // ⌘⇧G is Find Previous on macOS.
             .key(super::non_mac("Mod+Shift+G"))
             .pure(),
-        CommandSpec::new("review.changes", "Reviewing Pane", "Review › Tracking", list_changes).pure(),
+        CommandSpec::new("review.changes", "Reviewing Pane", "Review › Tracking", list_changes)
+            .params(r#"{"shownOnly"?: bool (default false; true filters by Show Markup options), "kind"?: string | [string] ("insert"|"delete"|"format"|"moveFrom"|"moveTo")}"#)
+            .pure(),
         CommandSpec::new("review.spelling", "Spelling & Grammar", "Review › Proofing", next_issue)
             .key(super::mac_or("F7 / Alt+F7 / Mod+Alt+L", "F7 / Alt+F7"))
             .params(r#"{"wrap"?: bool (default true; false stops at the end of the current story)}"#)

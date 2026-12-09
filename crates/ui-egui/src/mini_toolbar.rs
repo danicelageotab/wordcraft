@@ -101,8 +101,8 @@ pub fn visible(app: &WordApp) -> bool {
     if app.canvas.mini_dismissed.as_ref() == Some(&app.session.sel) {
         return false;
     }
-    // Never for a collapsed caret.
-    !app.session.sel.is_collapsed()
+    // Never for a collapsed caret unless a list number/bullet is selected.
+    !app.session.sel.is_collapsed() || app.session.list_label_selection().is_some()
 }
 
 /// Shows the bar over the selection's anchor (`CanvasState::mini_anchor`, computed in this pass

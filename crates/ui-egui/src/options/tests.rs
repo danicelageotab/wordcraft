@@ -277,6 +277,57 @@ fn autosave_option_retick_keeps_the_switch_approval_of_an_opened_file() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn hosted_mode_hides_autosave_option_and_keeps_privacy_options() {
+    use egui_kittest::kittest::{NodeT, Queryable};
+    let box_label = "AutoSave documents you have saved in WordCraft";
+    let privacy_label = "Remove my name from comments, changes and file properties when saving";
+
+    // Standalone browser still shows the disabled AutoSave checkbox.
+    let standalone_files = std::sync::Arc::new(craft::host::ScriptedFiles::new().in_browser());
+    let mut standalone = WordApp::new(wordcraft_engine::Session::new(wordcraft_doc::Document::new()), crate::Services::default())
+        .with_host(std::sync::Arc::new(craft::host::Host::builder(crate::APP).files(standalone_files).build()));
+    standalone.run("ui.backstage", json!({"value": true, "page": "options", "pane": "save"})).unwrap();
+    let mut hs = crate::test_harness::builder().build_ui_state(
+        |ui, app: &mut WordApp| {
+            let ctx = ui.ctx().clone();
+            app.logic(&ctx);
+            app.ui(ui);
+        },
+        standalone,
+    );
+    options_frames(&mut hs, 3);
+    assert!(
+        hs.query_by_role_and_label(egui::accesskit::Role::CheckBox, box_label).is_some(),
+        "standalone browser keeps the disabled AutoSave option"
+    );
+
+    // Hosted mode hides WordCraft's AutoSave checkbox, keeps document privacy options, and ignores save.autosave writes.
+    let hosted_files = std::sync::Arc::new(craft::host::ScriptedFiles::new().in_browser().hosted());
+    let mut hosted = WordApp::new(wordcraft_engine::Session::new(wordcraft_doc::Document::new()), crate::Services::default())
+        .with_host(std::sync::Arc::new(craft::host::Host::builder(crate::APP).files(hosted_files).build()));
+    hosted.autosave = false;
+    with_model(&mut hosted, true, |m| m.set("save.autosave", PrefValue::Bool(true)));
+    assert!(!hosted.autosave, "hosted mode ignores save.autosave writes");
+    assert!(!hosted.autosaves());
+    hosted.run("ui.backstage", json!({"value": true, "page": "options", "pane": "save"})).unwrap();
+    let mut hh = crate::test_harness::builder().build_ui_state(
+        |ui, app: &mut WordApp| {
+            let ctx = ui.ctx().clone();
+            app.logic(&ctx);
+            app.ui(ui);
+        },
+        hosted,
+    );
+    options_frames(&mut hh, 3);
+    assert!(hh.query_by_role_and_label(egui::accesskit::Role::CheckBox, box_label).is_none(), "hosted mode hides WordCraft's AutoSave option");
+    assert_eq!(
+        hh.get_by_role_and_label(egui::accesskit::Role::CheckBox, privacy_label).accesskit_node().toggled(),
+        Some(egui::accesskit::Toggled::False),
+        "privacy options remain available in hosted mode"
+    );
+}
+
 /// One table over the Choice rows and the document's privacy options.
 #[test]
 fn save_privacy_checkboxes_set_the_privacy_options() {

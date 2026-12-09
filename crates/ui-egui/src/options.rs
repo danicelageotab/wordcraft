@@ -311,7 +311,8 @@ impl PreferencesModel for OptionsModel<'_> {
         let marks = prefs.marks;
         let protected = wordcraft_engine::cmd::protect::enforced(&app.session.doc);
         let settings = &app.session.doc.settings;
-        let browser = app.autosave_block() == Some(crate::AutoSaveBlock::Browser);
+        let hosted = app.saves_to_page();
+        let browser = !hosted && app.autosave_block() == Some(crate::AutoSaveBlock::Browser);
         let b = |key, label, on| RowSpec::new(key, label, RowKind::Bool(on));
         let custom = |key, label| RowSpec::new(key, label, RowKind::Custom);
         #[cfg(not(target_arch = "wasm32"))]
@@ -442,39 +443,39 @@ impl PreferencesModel for OptionsModel<'_> {
             ],
         );
 
-        let save = page_of(
-            "save",
-            tl!("Save"),
-            vec![
-                GroupSpec::new(Some(tl!("Save documents")), {
-                    // The browser can't write to the user's files, so AutoSave can't be turned on there (#176).
-                    let autosaving = !browser && app.autosave && app.autosave_choice != Some(false);
-                    let row = b("save.autosave", tl!("AutoSave documents you have saved in WordCraft"), autosaving).enabled(!browser);
-                    vec![row.help(if browser {
-                        &s.autosave_reason
-                    } else {
-                        tl!("AutoSave writes your changes to the file a moment after you stop typing.")
-                    })]
-                }),
-                // The open document's `file.privacyOptions` (#1062): saved with it, honoured when it is saved.
-                GroupSpec::new(
-                    Some(tl!("Privacy for this document")),
-                    vec![
-                        b(
-                            "save.removePersonalInfo",
-                            tl!("Remove my name from comments, changes and file properties when saving"),
-                            settings.remove_personal_info,
-                        ),
-                        b(
-                            "save.removeDateTime",
-                            tl!("Leave out the date and time of comments and tracked changes when saving"),
-                            settings.remove_date_time,
-                        )
-                        .help(tl!("The document you are editing keeps the names and dates; only the saved file leaves them out.")),
-                    ],
-                ),
-            ],
+        let mut save_groups = Vec::new();
+        if !hosted {
+            save_groups.push(GroupSpec::new(Some(tl!("Save documents")), {
+                // The browser can't write to the user's files, so AutoSave can't be turned on there (#176).
+                let autosaving = !browser && app.autosave && app.autosave_choice != Some(false);
+                let row = b("save.autosave", tl!("AutoSave documents you have saved in WordCraft"), autosaving).enabled(!browser);
+                vec![row.help(if browser {
+                    &s.autosave_reason
+                } else {
+                    tl!("AutoSave writes your changes to the file a moment after you stop typing.")
+                })]
+            }));
+        }
+        save_groups.push(
+            // The open document's `file.privacyOptions` (#1062): saved with it, honoured when it is saved.
+            GroupSpec::new(
+                Some(tl!("Privacy for this document")),
+                vec![
+                    b(
+                        "save.removePersonalInfo",
+                        tl!("Remove my name from comments, changes and file properties when saving"),
+                        settings.remove_personal_info,
+                    ),
+                    b(
+                        "save.removeDateTime",
+                        tl!("Leave out the date and time of comments and tracked changes when saving"),
+                        settings.remove_date_time,
+                    )
+                    .help(tl!("The document you are editing keeps the names and dates; only the saved file leaves them out.")),
+                ],
+            ),
         );
+        let save = page_of("save", tl!("Save"), save_groups);
 
         let language = page_of(
             "language",
@@ -664,7 +665,7 @@ impl PreferencesModel for OptionsModel<'_> {
             ("proofing.checkSpelling", Bool(v)) => self.options(json!({"checkSpelling": v})),
             ("proofing.markGrammar", Bool(v)) => self.options(json!({"markGrammar": v})),
             ("save.autosave", Bool(v)) => {
-                if self.app.autosave_block() != Some(crate::AutoSaveBlock::Browser) {
+                if !matches!(self.app.autosave_block(), Some(crate::AutoSaveBlock::Browser | crate::AutoSaveBlock::Hosted)) {
                     self.app.autosave = v;
                     self.app.session.autosave = v;
                     // The Options row clears a document opt-out so ticking it re-enables saved

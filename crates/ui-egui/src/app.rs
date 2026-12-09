@@ -212,6 +212,11 @@ impl WordApp {
         self.host.files().browser_saves()
     }
 
+    /// Whether a hosting page receives saves and owns the document's file (`?host=parent` / `data-host="page"`).
+    pub(crate) fn saves_to_page(&self) -> bool {
+        self.host.files().saves_to_page()
+    }
+
     /// This frame's root values: the wheel speed, the Alt-code pages, the interface mode,
     /// motion, scale, direction and the component set (WordCraft takes the productivity set). Built from the saved settings every frame, so a change
     /// applies at once.

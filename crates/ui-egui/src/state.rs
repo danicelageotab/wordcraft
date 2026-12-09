@@ -14,6 +14,8 @@ pub(crate) enum PromptSave {
 /// and its tooltip gives [`AutoSaveBlock::reason`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AutoSaveBlock {
+    /// A host page stores the document and manages AutoSave (`Files::saves_to_page`).
+    Hosted,
     /// The web app: saving is a download, there is no file to keep writing to.
     Browser,
     /// A new document that has never been saved.
@@ -28,6 +30,7 @@ impl AutoSaveBlock {
     /// What the user (or a script) is told, in the interface language.
     pub fn reason(&self) -> String {
         match self {
+            AutoSaveBlock::Hosted => tl!("AutoSave is managed by the host application.").to_string(),
             AutoSaveBlock::Browser => {
                 tl!("AutoSave isn't available in the browser: it can't write to your files. Save downloads a copy.").to_string()
             }
@@ -42,9 +45,9 @@ impl AutoSaveBlock {
         }
     }
 
-    /// Whether Save As can lift the block (everywhere but the browser).
+    /// Whether Save As can lift the block (everywhere but the browser or a hosting page).
     pub fn save_as_helps(&self) -> bool {
-        !matches!(self, AutoSaveBlock::Browser)
+        !matches!(self, AutoSaveBlock::Browser | AutoSaveBlock::Hosted)
     }
 }
 

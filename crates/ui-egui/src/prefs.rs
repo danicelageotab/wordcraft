@@ -41,6 +41,10 @@ pub struct Prefs {
     /// Ribbon › Quick Access Toolbar) brings it back. Kept between runs.
     pub quick_access_toolbar: bool,
     pub recent: Vec<String>,
+    /// Display filenames for recent entries keyed by an external host ID (e.g. `drive:<id>` ->
+    /// `Same name.docx`). Absent for entries whose key is already their path/filename.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub recent_names: std::collections::BTreeMap<String, String>,
     /// Symbols inserted from the Symbol dialog, most recent first (#321).
     pub recent_symbols: Vec<dialogs_insert::RecentSymbol>,
     /// Saved choices in Insert > Date & Time: format picture.
@@ -184,6 +188,7 @@ impl Default for Prefs {
             ribbon_collapsed: false,
             quick_access_toolbar: true,
             recent: Vec::new(),
+            recent_names: std::collections::BTreeMap::new(),
             recent_symbols: Vec::new(),
             date_time_format: String::new(),
             date_time_language: String::new(),
@@ -252,7 +257,9 @@ impl Settings for Prefs {
     /// groups key by key, and every other setting as a whole: this process's value wins.
     fn merge_rule(path: &[&str]) -> MergeRule {
         match path {
-            [] | ["editing" | "keyboard" | "ribbon" | "panePlaces"] | ["editing", "markup" | "marks" | "autocorrect"] => MergeRule::ByKey,
+            [] | ["editing" | "keyboard" | "ribbon" | "panePlaces" | "recentNames"] | ["editing", "markup" | "marks" | "autocorrect"] => {
+                MergeRule::ByKey
+            }
             ["recent"] => MergeRule::Recent { cap: MAX_RECENT, key: text_key },
             ["recentSymbols"] => MergeRule::Recent { cap: dialogs_insert::RECENT_SYMBOLS, key: text_key },
             ["recentColors"] => MergeRule::Recent { cap: crate::colors::RECENT_MAX, key: text_key },
@@ -568,4 +575,17 @@ pub(crate) fn contract_recent_path(path: &str) -> String {
 
 pub(crate) fn expand_recent_path(path: &str) -> String {
     expand_recent_path_with(path, home_dir().as_deref())
+}
+
+/// Longest external recent storage key accepted (`recentKey` / host `sourceId`), in UTF-8 bytes.
+pub(crate) const MAX_RECENT_KEY_BYTES: usize = 255;
+
+/// Validate and trim an external recent storage key. Oversized or control-character keys are
+/// refused rather than truncated so distinct IDs can never collide on a shared prefix.
+pub(crate) fn clean_recent_key(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > MAX_RECENT_KEY_BYTES || trimmed.chars().any(char::is_control) {
+        return None;
+    }
+    Some(trimmed.to_string())
 }

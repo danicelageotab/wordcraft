@@ -445,6 +445,9 @@ impl WordApp {
                             let _ = self.session.with_document(save.document, |s| s.path = Some(path.clone()));
                         }
                         self.recent_reopened.remove(&save.document);
+                        if save.save_as {
+                            self.doc_recent_keys.remove(&save.document);
+                        }
                         Some(path)
                     } else {
                         let existing = if save.document == current {
@@ -460,14 +463,22 @@ impl WordApp {
                     };
                     if let Some(path) = settled_path {
                         let path_str = path.to_string_lossy().to_string();
-                        self.push_recent_path(path_str.clone());
+                        let recent_key = if !save.save_as { save.recent_key.clone().unwrap_or_else(|| path_str.clone()) } else { path_str.clone() };
+                        if recent_key != path_str {
+                            self.ui.recent_names.insert(recent_key.clone(), path_str);
+                        }
+                        self.push_recent_path(recent_key.clone());
                         match std::mem::replace(&mut save.recent_bytes, RecentSaveBytes::None) {
-                            RecentSaveBytes::Bytes(bytes) => self.store_web_recent(&path_str, &bytes),
-                            RecentSaveBytes::Forget => self.forget_web_recent(&path_str),
+                            RecentSaveBytes::Bytes(bytes) => self.store_web_recent(&recent_key, &bytes),
+                            RecentSaveBytes::Forget => self.forget_web_recent(&recent_key),
                             RecentSaveBytes::None => {}
                         }
+                        if self.services.store_recent.is_some() {
+                            let _ = self.flush_prefs();
+                        }
                     } else if matches!(save.recent_bytes, RecentSaveBytes::Forget) {
-                        self.forget_web_recent(&save.name);
+                        let forget_key = save.recent_key.as_deref().unwrap_or(&save.name);
+                        self.forget_web_recent(forget_key);
                     }
                 }
             } else if save.marked_saved && save.document == current {
@@ -850,15 +861,34 @@ impl WordApp {
         }
         let mut placed_picture = false;
         for file in files {
-            if self.open_dropped_file(file, &mut placed_picture).is_ok() {
+            if self.open_dropped_file(file, None, &mut placed_picture).is_ok() {
                 self.ui.backstage = false;
             }
         }
     }
 
-    /// Route one dropped file by its kind: picture, recipient list, spreadsheet, font, else a
-    /// document. A file with bytes (the web) is passed as data; one with a path is read from it.
-    fn open_dropped_file(&mut self, file: &DroppedFile, placed_picture: &mut bool) -> Result<Value, String> {
+    /// Web: open files sent by a hosting page (`<app>:open`), preserving any stable `source_id`
+    /// (such as a Drive file ID) separately from the display filename.
+    pub(crate) fn poll_host_opens(&mut self) {
+        if self.modal_open() {
+            return;
+        }
+        let opens = match &self.services.take_host_opens {
+            Some(take) => take(),
+            None => return,
+        };
+        let mut placed_picture = false;
+        for open in opens {
+            let file = DroppedFile { path: None, name: open.name, bytes: Some(open.bytes) };
+            if self.open_dropped_file(&file, open.source_id.as_deref(), &mut placed_picture).is_ok() {
+                self.ui.backstage = false;
+            }
+        }
+    }
+
+    /// Route one dropped or host-delivered file by its kind: picture, recipient list, spreadsheet,
+    /// font, else a document. A file with bytes (the web) is passed as data; one with a path is read from it.
+    fn open_dropped_file(&mut self, file: &DroppedFile, recent_key: Option<&str>, placed_picture: &mut bool) -> Result<Value, String> {
         let name = file.path.as_ref().map(|p| p.to_string_lossy().to_string()).unwrap_or_else(|| file.name.clone());
         let lower = name.to_ascii_lowercase();
         let data = file.bytes.as_ref().map(|b| wordcraft_engine::cmd::insert::base64_encode(b.as_ref()));
@@ -895,7 +925,11 @@ impl WordApp {
             *placed_picture = Self::placed_in_text(&r);
             r
         } else if data.is_some() {
-            self.run("file.open", with_data(json!({"path": name})))
+            let mut params = with_data(json!({"path": name}));
+            if let Some(key) = recent_key {
+                params["recentKey"] = json!(key);
+            }
+            self.run("file.open", params)
         } else {
             self.open_file(&name, None)
         };
@@ -905,6 +939,45 @@ impl WordApp {
             self.ui.backstage = false;
         }
         r
+    }
+
+    /// Recent storage key for the active document: its host source ID when opened with one, else its path.
+    pub(crate) fn current_recent_key(&self) -> Option<String> {
+        let doc_id = self.session.document_id();
+        if let Some(key) = self.doc_recent_keys.get(&doc_id) {
+            return Some(key.clone());
+        }
+        self.session.path.as_ref().map(|p| p.to_string_lossy().to_string())
+    }
+
+    /// Path/filename passed to `file.open` for recent entry `key`.
+    pub(crate) fn recent_open_path(&self, key: &str) -> String {
+        self.ui.recent_names.get(key).cloned().unwrap_or_else(|| key.to_string())
+    }
+
+    /// Display filename shown on Backstage Recent rows and user messages for recent entry `key`.
+    pub(crate) fn recent_row_name(&self, key: &str) -> String {
+        self.ui
+            .recent_names
+            .get(key)
+            .cloned()
+            .unwrap_or_else(|| std::path::Path::new(key).file_name().map_or_else(|| key.to_string(), |n| n.to_string_lossy().into_owned()))
+    }
+
+    /// Find an already-open document matching recent entry `key` without confusing distinct host
+    /// source IDs (or local files) that share the same display filename.
+    pub(crate) fn find_open_recent(&self, key: &str) -> Option<u64> {
+        if let Some((&doc_id, _)) = self.doc_recent_keys.iter().find(|(id, k)| k.as_str() == key && self.session.is_open(**id)) {
+            return Some(doc_id);
+        }
+        if self.ui.recent_names.contains_key(key) {
+            return None;
+        }
+        let target = std::path::Path::new(key);
+        self.session
+            .documents()
+            .into_iter()
+            .find_map(|doc| (!self.doc_recent_keys.contains_key(&doc.id) && doc.path.as_deref() == Some(target)).then_some(doc.id))
     }
 
     /// Move `path` to the front of the Recent list, evicting any entries past `MAX_RECENT`.
@@ -917,6 +990,7 @@ impl WordApp {
         if self.ui.recent.len() > MAX_RECENT {
             let evicted: Vec<String> = self.ui.recent.drain(MAX_RECENT..).collect();
             for old in evicted {
+                self.ui.recent_names.remove(&old);
                 self.forget_web_recent(&old);
             }
         }
@@ -998,17 +1072,25 @@ impl WordApp {
             match event {
                 RecentOpenEvent::Inventory(keys) => {
                     let stored: std::collections::HashSet<String> = keys.into_iter().collect();
-                    self.ui.recent.retain(|p| {
-                        stored.contains(p) || self.stored_web_recent.contains(p) || self.session.find_open(std::path::Path::new(p)).is_some()
-                    });
-                    let orphans: Vec<String> = stored
-                        .into_iter()
-                        .filter(|key| {
-                            !self.ui.recent.contains(key)
-                                && !self.stored_web_recent.contains(key)
-                                && self.session.find_open(std::path::Path::new(key)).is_none()
-                        })
+                    let kept: Vec<String> = self
+                        .ui
+                        .recent
+                        .iter()
+                        .filter(|p| stored.contains(p.as_str()) || self.stored_web_recent.contains(p.as_str()) || self.find_open_recent(p).is_some())
+                        .cloned()
                         .collect();
+                    self.ui.recent = kept;
+                    self.ui.recent_names.retain(|k, _| self.ui.recent.contains(k));
+                    let mut orphans: Vec<String> = stored
+                        .into_iter()
+                        .filter(|key| !self.ui.recent.contains(key) && !self.stored_web_recent.contains(key) && self.find_open_recent(key).is_none())
+                        .collect();
+                    if !orphans.is_empty()
+                        && let Some(reload) = &self.services.reload_recent_keys
+                    {
+                        let live = reload();
+                        orphans.retain(|key| !live.contains(key));
+                    }
                     for key in orphans {
                         self.forget_web_recent(&key);
                     }
@@ -1019,9 +1101,9 @@ impl WordApp {
                     }
                     self.pending_recent_open = None;
                     self.stored_web_recent.insert(path.clone());
-                    if self.session.find_open(std::path::Path::new(&path)).is_some() {
-                        match self.open_file(&path, None) {
-                            Ok(_) => {
+                    if let Some(doc_id) = self.find_open_recent(&path) {
+                        match self.show_document(doc_id) {
+                            Ok(()) => {
                                 self.backstage_state.open_error = None;
                                 self.ui.backstage = false;
                                 self.canvas.focus_page_after_pass();
@@ -1030,9 +1112,14 @@ impl WordApp {
                         }
                         continue;
                     }
+                    let open_path = self.recent_open_path(&path);
                     let data = wordcraft_engine::cmd::insert::base64_encode(&bytes);
+                    let mut params = json!({"path": open_path, "data": data});
+                    if path != open_path {
+                        params["recentKey"] = json!(path);
+                    }
                     self.opening_from_recent_store = true;
-                    let result = self.run("file.open", json!({"path": path, "data": data}));
+                    let result = self.run("file.open", params);
                     self.opening_from_recent_store = false;
                     match result {
                         Ok(v) if v.get("pending").and_then(Value::as_str) == Some("password") => {
@@ -1054,8 +1141,9 @@ impl WordApp {
                         continue;
                     }
                     self.pending_recent_open = None;
+                    let display = self.recent_row_name(&path);
                     let reason = tl!("this document isn't stored in this browser. Open it again from your files.");
-                    let msg = self.report_open_failure(&path, reason);
+                    let msg = self.report_open_failure(&display, reason);
                     self.backstage_state.open_error = Some(msg);
                 }
                 RecentOpenEvent::Failed { id, path, error } => {
@@ -1063,7 +1151,8 @@ impl WordApp {
                         continue;
                     }
                     self.pending_recent_open = None;
-                    let msg = self.report_open_failure(&path, &error);
+                    let display = self.recent_row_name(&path);
+                    let msg = self.report_open_failure(&display, &error);
                     self.backstage_state.open_error = Some(msg);
                 }
             }

@@ -9,8 +9,9 @@
 //!   parent, or a parent on another origin, there is no bridge: the normal app with downloads.
 //! - `wordcraft:ready` once the app is running and listening; send a file now. WordCraft reads
 //!   bytes, so it says `file: false` and a host sends `bytes`.
-//! - `wordcraft:open` (from the host): `{ name, bytes }`. It opens like a document picked with
-//!   File › Open or dropped on the window; a file over [`MAX_OPEN_BYTES`] is refused before it is
+//! - `wordcraft:open` (from the host): `{ name, sourceId?, bytes }`. It opens like a document
+//!   picked with File › Open or dropped on the window, preserving any stable `sourceId` (e.g. a
+//!   Drive file ID) for Recent storage; a file over [`MAX_OPEN_BYTES`] is refused before it is
 //!   copied.
 //! - `wordcraft:save` (to the host): `{ name, saveAs, bytes }` for every file WordCraft would
 //!   otherwise download. The host stores it and reports failures itself. `saveAs` says whether
@@ -39,9 +40,8 @@ use std::sync::Mutex;
 
 use craft::host::{FileError, Files, PendingPick, PickId, PickRequest, Picked, WriteIntent};
 use craft::platform::browser_files::BrowserFiles;
-use craft::platform::open::{DroppedFile, IntakeSender};
 use craft::web_host::web::{FileData, Host, Message};
-use wordcraft_ui_egui::{Services, WordApp};
+use wordcraft_ui_egui::{HostOpen, Services, WordApp};
 
 /// The app id in the host messages (`wordcraft:ready`).
 const APP: &str = "wordcraft";
@@ -76,8 +76,10 @@ impl Bridge {
 
     /// Report unsaved changes to the host page, hear the files it sends, and let [`HostedFiles`]
     /// hand it the saves.
-    pub fn connect(&self, services: &mut Services, intake: IntakeSender) {
-        self.listen(intake);
+    pub fn connect(&self, services: &mut Services, ctx: egui::Context) {
+        let opens = Rc::new(RefCell::new(Vec::new()));
+        self.listen(Rc::clone(&opens), ctx);
+        services.take_host_opens = Some(Box::new(move || std::mem::take(&mut *opens.borrow_mut())));
         BRIDGE.with(|b| *b.borrow_mut() = Some(self.clone()));
         // The crate does not repeat a state it already reported.
         let host = self.host.clone();
@@ -106,32 +108,35 @@ impl Bridge {
         self.host.post_save(&name, bytes, None, save_as)
     }
 
-    /// Hear `wordcraft:open` and queue the file like a dropped one.
-    fn listen(&self, intake: IntakeSender) {
+    /// Hear `wordcraft:open` and queue the file (with its optional `source_id`) for the next frame.
+    fn listen(&self, opens: Rc<RefCell<Vec<HostOpen>>>, ctx: egui::Context) {
         self.host.listen(move |message| {
-            if let Message::Open { name, data } = message {
-                deliver_open(&intake, name.as_deref().unwrap_or("document"), &data);
+            if let Message::Open { name, source_id, data } = message
+                && let Some(open) = deliver_open(name.as_deref().unwrap_or("document"), source_id, &data)
+            {
+                opens.borrow_mut().push(open);
+                ctx.request_repaint();
             }
         });
     }
 }
 
-/// The file an open message carries, queued for the next frame like a dropped file. A host's file
-/// is untrusted input: an oversized one is refused before it is copied into the app's memory (the
-/// data's own length, not the host's claim). The crate has cleaned the name (and cut it to 255
-/// characters); a missing one comes as `None` and becomes `Document.docx`.
-fn deliver_open(intake: &IntakeSender, name: &str, data: &FileData) {
+/// The file an open message carries, queued for the next frame. A host's file is untrusted input:
+/// an oversized one is refused before it is copied into the app's memory (the data's own length,
+/// not the host's claim). The crate has cleaned the name (and cut it to 255 characters); a missing
+/// one comes as `None` and becomes `Document.docx`. `source_id`, when present, is already validated
+/// by `craft-web-host`.
+fn deliver_open(name: &str, source_id: Option<String>, data: &FileData) -> Option<HostOpen> {
     let name = if name == "document" { DEFAULT_NAME } else { name }.to_string();
     let FileData::Bytes(array) = data else {
         log::warn!("host file {name} came as a File; WordCraft reads bytes only; not opened");
-        return;
+        return None;
     };
     if data.size() > MAX_OPEN_BYTES as f64 {
         log::warn!("host file is {} bytes, over the {} MiB host open limit; not opened", data.size(), MAX_OPEN_BYTES >> 20);
-        return;
+        return None;
     }
-    let file = DroppedFile { path: None, name, bytes: Some(Arc::from(array.to_vec())) };
-    intake.dropped(vec![file]);
+    Some(HostOpen { name, source_id, bytes: Arc::from(array.to_vec()) })
 }
 
 /// The files of a hosted page: reads go to the browser's files, but a save goes to the host page,

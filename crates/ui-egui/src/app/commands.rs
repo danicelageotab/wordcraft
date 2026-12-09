@@ -280,10 +280,12 @@ impl WordApp {
             let opened_name = self.session.path.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().to_string());
             let document = self.session.document_id();
             let new_file = id == "file.saveAs" || opened_name.as_deref() != Some(name.as_str()) || self.recent_reopened.contains(&document);
+            let save_as = marked_saved && new_file;
+            let recent_key = if marked_saved && !save_as { self.doc_recent_keys.get(&document).cloned() } else { None };
             let len = bytes.len();
             let recent_bytes = self.capture_recent_save_bytes(marked_saved, &name, &bytes);
             // PLAN: assumed `self.host.files()` is the app's `craft::host::Files`.
-            let request = PickRequest::save("document").file_name(name.clone()).save_as(marked_saved && new_file);
+            let request = PickRequest::save("document").file_name(name.clone()).save_as(save_as);
             let ticket = self.host.files().save(request, bytes);
             if marked_saved {
                 self.session.dirty = false;
@@ -293,7 +295,17 @@ impl WordApp {
             // (`settle_saves` reads the ticket), the document's save isn't confirmed.
             let rev = self.session.rev();
             let pending = ticket.0;
-            self.saves_in_flight.push(SaveInFlight { ticket, name: name.clone(), document, marked_saved, rev, undo_stamp, recent_bytes });
+            self.saves_in_flight.push(SaveInFlight {
+                ticket,
+                name: name.clone(),
+                document,
+                marked_saved,
+                save_as,
+                recent_key,
+                rev,
+                undo_stamp,
+                recent_bytes,
+            });
             return Ok(json!({"downloaded": name, "bytes": len, "pendingSave": pending}));
         }
         if self.browser_saves() && id == "file.printPdf" {
@@ -313,6 +325,8 @@ impl WordApp {
                 name: name.clone(),
                 document,
                 marked_saved: false,
+                save_as: false,
+                recent_key: None,
                 rev,
                 undo_stamp: None,
                 recent_bytes: RecentSaveBytes::None,
@@ -415,6 +429,12 @@ impl WordApp {
         if self.read_from.as_ref() == Some(&old) {
             self.read_from = self.session.path.clone();
         }
+        if let Some(key) = self.doc_recent_keys.get(&self.session.document_id()).cloned() {
+            if let Some(new) = self.session.path.as_ref().map(|p| p.to_string_lossy().to_string()) {
+                self.ui.recent_names.insert(key, new);
+            }
+            return;
+        }
         let old = old.to_string_lossy().to_string();
         self.ui.recent.retain(|r| *r != old);
         if let Some(new) = self.session.path.as_ref().map(|p| p.to_string_lossy().to_string()) {
@@ -426,8 +446,8 @@ impl WordApp {
 
     /// Web: forget the current document's cached recent bytes (e.g. after setting a password).
     fn forget_current_web_recent(&mut self) {
-        if let Some(path) = self.session.path.as_ref().map(|p| p.to_string_lossy().to_string()) {
-            self.forget_web_recent(&path);
+        if let Some(key) = self.current_recent_key() {
+            self.forget_web_recent(&key);
         }
     }
 
@@ -465,14 +485,28 @@ impl WordApp {
             }
             return;
         }
+        if matches!(id, "file.new" | "file.newFromTemplate") && self.session.path.is_none() {
+            self.doc_recent_keys.remove(&self.session.document_id());
+            return;
+        }
         if id != "file.open" || result.get("alreadyOpen").and_then(Value::as_bool) == Some(true) {
             return;
         }
         let Some(path) = self.session.path.as_ref().map(|p| p.to_string_lossy().to_string()) else {
             return;
         };
-        if self.opening_from_recent_store || self.recent_reopened_pending.remove(&path) {
-            self.recent_reopened.insert(self.session.document_id());
+        let doc_id = self.session.document_id();
+        let key =
+            if let Some(external) = params.get("recentKey").and_then(Value::as_str).and_then(crate::prefs::clean_recent_key).filter(|k| k != &path) {
+                self.doc_recent_keys.insert(doc_id, external.clone());
+                self.ui.recent_names.insert(external.clone(), path);
+                external
+            } else {
+                self.doc_recent_keys.remove(&doc_id);
+                path
+            };
+        if self.opening_from_recent_store || self.recent_reopened_pending.remove(&key) {
+            self.recent_reopened.insert(doc_id);
             return;
         }
         if self.services.store_recent.is_none() {
@@ -483,12 +517,12 @@ impl WordApp {
         };
         let max_b64 = MAX_RECENT_DOCUMENT_BYTES / 3 * 4 + 8;
         if data.len() > max_b64 {
-            log::warn!("recent document {path} is over the {} MiB browser recent limit; not cached", MAX_RECENT_DOCUMENT_BYTES >> 20);
-            self.forget_web_recent(&path);
+            log::warn!("recent document {key} is over the {} MiB browser recent limit; not cached", MAX_RECENT_DOCUMENT_BYTES >> 20);
+            self.forget_web_recent(&key);
             return;
         }
         if let Some(bytes) = wordcraft_engine::cmd::insert::base64_decode(data) {
-            self.store_web_recent(&path, &bytes);
+            self.store_web_recent(&key, &bytes);
         }
     }
 
@@ -634,8 +668,11 @@ impl WordApp {
         // The open document goes to the front of the recent list after every command. The recent
         // commands (`ui.recentRemove`, `ui.recentClear`) return from `ui_command` before this
         // runs, so taking a document off the list is never undone by the re-add (#2716).
-        if let Some(p) = self.session.path.as_ref().map(|p| p.to_string_lossy().to_string()) {
-            self.push_recent_path(p);
+        if let Some(key) = self.current_recent_key() {
+            self.push_recent_path(key);
+            if id == "file.open" && self.services.store_recent.is_some() {
+                let _ = self.flush_prefs();
+            }
         }
         if !self.session.status.is_empty() {
             // Engine messages are English; the catalog translates the ones it knows.
@@ -1090,35 +1127,12 @@ impl WordApp {
                 }
                 json!({"startScreen": self.ui.start_screen})
             }
-            "ui.recentRemove" => {
-                // Backstage ▸ Home/Open ▸ Recent: take one document off the list (Word's context
-                // menu Remove). The path must be an entry that is on the list (#2716).
-                let Some(path) = p.get("path").and_then(Value::as_str) else {
-                    return Some(Err("`path` must name a document on the recent list".into()));
-                };
-                let resolved = crate::prefs::expand_recent_path(path);
-                let before = self.ui.recent.len();
-                self.ui.recent.retain(|r| r != path && r != &resolved);
-                if self.ui.recent.len() == before {
-                    return Some(Err(format!("`{path}` is not on the recent list")));
-                }
-                self.forget_web_recent(path);
-                if resolved != path {
-                    self.forget_web_recent(&resolved);
-                }
-                let saved = self.flush_prefs();
-                if !matches!(saved, Some(Err(_))) {
-                    let name = std::path::Path::new(path).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or(path.to_string());
-                    self.status(i18n::fmt(tl!("Removed {name} from the recent list"), &[("name", &name)]));
-                }
-                let mut r = json!({"removed": 1, "recent": self.ui.recent});
-                add_saved(&mut r, saved);
-                r
-            }
+            "ui.recentRemove" => return Some(remove_recent_command(self, p)),
             "ui.recentClear" => {
                 // Clear the whole list, as Word's registry clear does for recent documents (#2716).
                 let removed = self.ui.recent.len();
                 self.ui.recent.clear();
+                self.ui.recent_names.clear();
                 self.clear_web_recent();
                 let saved = self.flush_prefs();
                 if !matches!(saved, Some(Err(_))) {
@@ -1415,6 +1429,34 @@ fn add_saved(r: &mut Value, saved: Option<Result<(), String>>) {
     if let Some(Err(e)) = saved {
         r["saveError"] = json!(e);
     }
+}
+
+/// Backstage ▸ Home/Open ▸ Recent: take one document off the list (Word's context menu Remove,
+/// #2716), forgetting any cached web recent bytes and display-name mapping for that key.
+fn remove_recent_command(app: &mut WordApp, p: &Value) -> Result<Value, String> {
+    let Some(path) = p.get("path").and_then(Value::as_str) else {
+        return Err("`path` must name a document on the recent list".into());
+    };
+    let resolved = if app.ui.recent_names.contains_key(path) { path.to_string() } else { crate::prefs::expand_recent_path(path) };
+    let before = app.ui.recent.len();
+    app.ui.recent.retain(|r| r != path && r != &resolved);
+    if app.ui.recent.len() == before {
+        return Err(format!("`{path}` is not on the recent list"));
+    }
+    let name = app.recent_row_name(path);
+    app.ui.recent_names.remove(path);
+    app.forget_web_recent(path);
+    if resolved != path {
+        app.ui.recent_names.remove(&resolved);
+        app.forget_web_recent(&resolved);
+    }
+    let saved = app.flush_prefs();
+    if !matches!(saved, Some(Err(_))) {
+        app.status(i18n::fmt(tl!("Removed {name} from the recent list"), &[("name", &name)]));
+    }
+    let mut r = json!({"removed": 1, "recent": app.ui.recent});
+    add_saved(&mut r, saved);
+    Ok(r)
 }
 
 /// Commands that work while no document is open (#1129): opening or creating one, closing the

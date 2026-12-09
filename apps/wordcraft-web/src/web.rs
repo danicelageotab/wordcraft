@@ -135,8 +135,9 @@ pub fn start() {
                     let messages = Rc::new(RefCell::new(Vec::new()));
                     let mut services = services(&host, ctx.clone(), dirty, messages.clone(), intake, web_paste.clone());
                     recent_store::connect(&mut services, ctx.clone());
+                    services.reload_recent_keys = Some(Box::new(|| crate::prefs::open().0.lock().get().recent.iter().cloned().collect()));
                     if let Some(bridge) = &app_bridge {
-                        bridge.connect(&mut services, sender.clone());
+                        bridge.connect(&mut services, ctx.clone());
                     }
                     let requests = crate::api::install(ctx.clone());
                     let mut app =

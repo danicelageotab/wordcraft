@@ -1948,3 +1948,43 @@ fn show_markup_menu_ticks_and_sets_the_markup_options() {
     click_row(&mut h, "Show All Revisions Inline");
     assert_eq!(h.state().session.prefs.markup.balloons, wordcraft_layout::display::BalloonMode::Inline);
 }
+
+/// GEOAPP-2001: Review › Accept and Reject menus offer Accept/Reject All Changes Shown, resolving
+/// only the markup types currently ticked in Show Markup.
+#[test]
+fn accept_and_reject_menus_resolve_all_changes_shown() {
+    let mut app = WordApp::new(Session::new(wordcraft_doc::Document::from_text("Alpha Beta")), crate::Services::default());
+    app.run("review.trackChanges", json!({"value": true})).unwrap();
+    app.run("select.range", json!({"anchor": {"block": 0, "off": 0}, "focus": {"block": 0, "off": 5}})).unwrap();
+    app.run("format.bold", json!({"value": true})).unwrap();
+    app.run("caret.set", json!({"pos": {"block": 0, "off": 6}})).unwrap();
+    app.run("text.insert", json!({"text": "New "})).unwrap();
+
+    let mut h = tab_harness(app, "Review");
+    // Untick Formatting in Show Markup, then Accept All Changes Shown.
+    click_button(&mut h, "Show Markup");
+    click_row(&mut h, "Formatting");
+    assert!(!h.state().session.prefs.markup.formatting);
+
+    click_button(&mut h, "Accept options");
+    click_row(&mut h, "Accept All Changes Shown");
+    let p = h.state().session.doc.body[0].as_para().unwrap();
+    assert!(p.run_ranges().all(|(_, c)| c.ins.is_none()), "shown insertion accepted");
+    assert!(p.props_at(1).fmt_change.is_some(), "hidden formatting revision preserved");
+
+    // Re-tick Formatting, untick Insertions and Deletions, add an insertion, then Reject All Changes Shown.
+    h.state_mut().run("caret.set", json!({"pos": {"block": 0, "off": 6}})).unwrap();
+    h.state_mut().run("text.insert", json!({"text": "More "})).unwrap();
+    click_button(&mut h, "Show Markup");
+    click_row(&mut h, "Formatting");
+    click_button(&mut h, "Show Markup");
+    click_row(&mut h, "Insertions and Deletions");
+    assert!(h.state().session.prefs.markup.formatting);
+    assert!(!h.state().session.prefs.markup.insertions_deletions);
+
+    click_button(&mut h, "Reject options");
+    click_row(&mut h, "Reject All Changes Shown");
+    let p = h.state().session.doc.body[0].as_para().unwrap();
+    assert!(p.props_at(1).fmt_change.is_none() && p.props_at(1).bold != Some(true), "shown formatting change rejected");
+    assert!(p.run_ranges().any(|(_, c)| c.ins.is_some()), "hidden insertion preserved");
+}

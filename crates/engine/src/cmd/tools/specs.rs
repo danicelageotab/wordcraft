@@ -307,12 +307,43 @@ pub fn specs() -> Vec<CommandSpec> {
             .params(r#"{"lang": "en-US|en-GB|pl-PL|nl-NL|…" (BCP 47)} — only the saved default proofing language, what future blank documents are written in, as Options › Language › Set as default does; the open document, the selection and the undo history don't change. Returns {"preferred": tag}."#)
             .pure(),
         CommandSpec::new("review.showMarkup", "Show Markup", "Review › Tracking", |s, v| {
-            use wordcraft_layout::display::MarkupView;
-            let shown = p::bool(v, "value").unwrap_or(s.view.markup == MarkupView::NoMarkup);
-            s.view.markup = if shown { MarkupView::All } else { MarkupView::NoMarkup };
+            use wordcraft_layout::display::{BalloonMode, MarkupView};
+            let mut m = s.prefs.markup.clone();
+            let mut filtered = false;
+            for (k, f) in [
+                ("comments", &mut m.comments),
+                ("ink", &mut m.ink),
+                ("insertionsDeletions", &mut m.insertions_deletions),
+                ("formatting", &mut m.formatting),
+            ] {
+                if let Some(b) = p::bool(v, k) {
+                    *f = b;
+                    filtered = true;
+                }
+            }
+            if let Some(x) = p::str(v, "balloons") {
+                m.balloons = BalloonMode::parse(x).ok_or_else(|| CmdError::Params("`balloons`: revisions|inline|commentsAndFormatting".into()))?;
+                filtered = true;
+            }
+            if let Some(shown) = p::bool(v, "value") {
+                s.view.markup = if shown { MarkupView::All } else { MarkupView::NoMarkup };
+            } else if !filtered {
+                s.view.markup = if s.view.markup == MarkupView::NoMarkup { MarkupView::All } else { MarkupView::NoMarkup };
+            }
+            if m != s.prefs.markup {
+                s.prefs.markup = m;
+            }
             s.relayout();
-            Ok(json!({"value": shown}))
+            Ok(json!({
+                "value": s.view.markup != MarkupView::NoMarkup,
+                "comments": s.prefs.markup.comments,
+                "ink": s.prefs.markup.ink,
+                "insertionsDeletions": s.prefs.markup.insertions_deletions,
+                "formatting": s.prefs.markup.formatting,
+                "balloons": s.prefs.markup.balloons.name(),
+            }))
         })
+        .params(r#"{"value"?: bool (All Markup / No Markup), "comments"?: bool, "ink"?: bool, "insertionsDeletions"?: bool, "formatting"?: bool, "balloons"?: "revisions|inline|commentsAndFormatting"}"#)
         .pure(),
         CommandSpec::new("review.editor", "Editor", "Home › Editor", |s, v| s.run("review.spelling", v)).pure(),
         CommandSpec::new("select.similar", "Select Text with Similar Formatting", "Home › Editing › Select", select_similar).pure(),

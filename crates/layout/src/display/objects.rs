@@ -202,7 +202,7 @@ pub(super) fn shape_draws(rect: Rect, look: &ShapeLook, opts: &DisplayOptions, o
         });
         return;
     };
-    if f.is_ink() && opts.hide_ink {
+    if f.is_ink() && (opts.hide_ink || !opts.revisions.ink) {
         return;
     }
     let width = if stroke_width.is_finite() { stroke_width.clamp(0.0, 200.0) } else { 0.75 };
@@ -622,6 +622,9 @@ pub(super) fn object_draws(o: &InlineObject, rect: Rect, outer: Spin, alpha: f32
         }
         // Native ink in a group (kept opaque): drawn as drawing-level ink is, from its pictures.
         InlineObject::Graphic { graphic, .. } if graphic.kind == GraphicKind::Ink => {
+            if opts.hide_ink || !opts.revisions.ink {
+                return;
+            }
             let (sx, sy) = (scale_of(rect.w, graphic.w), scale_of(rect.h, graphic.h));
             let items = graphic
                 .items

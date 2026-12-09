@@ -44,6 +44,34 @@ pub enum VisualStep {
     Edge { start: usize, stop: usize, last_line: bool, rtl: bool },
 }
 
+/// A list number or bullet hit on a page ([`DocLayout::list_label_at`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ListLabelHit {
+    pub story: StoryRef,
+    pub path: Path,
+    pub num: u32,
+    pub level: u8,
+}
+
+fn label_rect(para: &ParaLayout, l0: usize, l1: usize, x: f32, y: f32, turn: TextDirection) -> Option<Rect> {
+    let label = para.label.as_ref()?;
+    if label.width <= 0.0 {
+        return None;
+    }
+    let li = para.label_line();
+    if li < l0 || li >= l1 {
+        return None;
+    }
+    let first = para.lines.get(l0)?;
+    let l = para.lines.get(li)?;
+    let line_top = l.top - first.top;
+    let base = line_top + (l.baseline - l.top);
+    let (_, desc) = para.caret_metrics(li);
+    let top = line_top.min(base - label.ascent);
+    let bottom = (line_top + l.height).max(base + desc);
+    Some(crate::turn_rect(turn, x, y, Rect::new(label.x, top, label.width, (bottom - top).max(4.0))))
+}
+
 /// One placed line, resolved to page coordinates.
 #[derive(Clone, Debug)]
 pub struct LineHit<'a> {
@@ -1043,6 +1071,72 @@ impl DocLayout {
                         continue;
                     }
                     put(Rect::new(x0, top, (x1 - x0).max(0.0), l.height));
+                }
+            }
+        }
+        out
+    }
+
+    /// The list number or bullet at page point (`x`, `y`) in `story`, if any.
+    /// Clicking a list label in Word selects every label at that list's level so character
+    /// formatting commands style the numbering without altering the item text.
+    pub fn list_label_at(&self, page: usize, x: f32, y: f32, story: StoryRef) -> Option<ListLabelHit> {
+        if !(x.is_finite() && y.is_finite()) {
+            return None;
+        }
+        let p = self.pages.get(page)?;
+        let pad = 2.0f32;
+        let pt = Point::new(x, y);
+        for it in story_items(p, story) {
+            let Placed::Lines { story: item_story, path, para, l0, l1, x: ox, y: oy, turn } = it else {
+                continue;
+            };
+            if *item_story != story {
+                continue;
+            }
+            let Some(nr) = para.rp.numbering.filter(|n| n.num != 0) else { continue };
+            let Some(r) = label_rect(para, *l0, *l1, *ox, *oy, *turn) else { continue };
+            // Allow a small click target cushion around thin markers without overlapping the
+            // paragraph's first text character.
+            let mut hit_x0 = r.x - pad;
+            let mut hit_x1 = r.x + r.w + pad;
+            if *turn == TextDirection::Horizontal
+                && let Some(line) = para.lines.get(para.label_line())
+            {
+                if line.rtl {
+                    let text_right = *ox + line.right;
+                    if r.x >= text_right {
+                        hit_x0 = hit_x0.max(text_right);
+                    }
+                } else {
+                    let text_left = *ox + line.left;
+                    if r.x + r.w <= text_left {
+                        hit_x1 = hit_x1.min(text_left);
+                    }
+                }
+            }
+            let padded = Rect::new(hit_x0, r.y - pad, (hit_x1 - hit_x0).max(r.w), r.h + pad * 2.0);
+            if padded.contains(pt) {
+                return Some(ListLabelHit { story, path: path.clone(), num: nr.num, level: nr.level });
+            }
+        }
+        None
+    }
+
+    /// Highlight rectangles for every rendered label of list (`num`, `level`) in `story`, per page.
+    pub fn list_label_rects(&self, story: StoryRef, num: u32, level: u8) -> Vec<(usize, Rect)> {
+        let want = Some(wordcraft_doc::props::NumRef { num, level });
+        let mut out = Vec::new();
+        for (pi, page) in self.pages.iter().enumerate() {
+            for it in story_items(page, story) {
+                let Placed::Lines { story: item_story, para, l0, l1, x, y, turn, .. } = it else {
+                    continue;
+                };
+                if *item_story == story
+                    && para.rp.numbering == want
+                    && let Some(r) = label_rect(para, *l0, *l1, *x, *y, *turn)
+                {
+                    out.push((pi, r));
                 }
             }
         }

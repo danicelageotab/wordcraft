@@ -1,4 +1,4 @@
-use crate::doc_state::{ColumnBlock, Selection, Undo};
+use crate::doc_state::{ColumnBlock, ListLabelSelection, Selection, Undo};
 use std::sync::Arc;
 
 use wordcraft_doc::Document;
@@ -13,6 +13,7 @@ use wordcraft_layout::{DocLayout, NumeralMode, ViewMode};
 pub struct EditSnapshot {
     pub(super) doc: Document,
     pub(super) sel: Selection,
+    pub(super) list_label: Option<ListLabelSelection>,
     /// `Session::pending` and `Session::pending_at` then: they go together, so a restored caret
     /// gets back the formatting it had, carried by Backspace or set there (#6518).
     pub(super) pending: Option<wordcraft_doc::props::CharProps>,
@@ -58,7 +59,7 @@ impl EditSnapshot {
 /// What `run` keeps to take a failed mutating command back: the document, the selection, the
 /// undo and redo stacks, the open typing group, the undo steps dropped so far and the column
 /// block.
-pub(super) type RunSnapshot = (Document, Selection, Vec<Arc<Undo>>, Vec<Arc<Undo>>, bool, u64, Option<ColumnBlock>);
+pub(super) type RunSnapshot = (Document, Selection, Vec<Arc<Undo>>, Vec<Arc<Undo>>, bool, u64, Option<ColumnBlock>, Option<ListLabelSelection>);
 
 /// A layout made and what it was made for: ((revision, proofing dictionaries' generation), width, read height, view, read line
 /// spacing, layout, proofing, outline, (deletions left out, deletions marked Hidden, body

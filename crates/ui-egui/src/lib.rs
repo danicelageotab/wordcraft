@@ -96,6 +96,7 @@ pub use dialogs::dialogs_insert;
 pub use dialogs::dialogs_layout;
 pub use dialogs::dialogs_lists;
 pub use dialogs::dialogs_notes;
+pub use dialogs::dialogs_number;
 pub use dialogs::dialogs_para;
 pub use dialogs::dialogs_refs;
 pub use dialogs::dialogs_review;

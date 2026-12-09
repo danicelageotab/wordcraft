@@ -580,11 +580,16 @@ fn hold_scroll_for_preview(app: &mut WordApp, offset: &mut (f64, f64)) -> bool {
 fn selection_page_rects(app: &mut WordApp, layout: &DocLayout) -> Vec<(usize, wordcraft_geom::Rect)> {
     if let Some(sel) = preview_sel(app) {
         let (a, b) = sel.ordered();
-        if a == b { Vec::new() } else { wordcraft_engine::cmd::table_mouse::selection_rects(layout, page_doc(app), &a, &b, app.session.page_hint) }
-    } else if crate::objects::selected(app).is_some() {
+        if a != b {
+            return wordcraft_engine::cmd::table_mouse::selection_rects(layout, page_doc(app), &a, &b, app.session.page_hint);
+        }
+    }
+    if crate::objects::selected(app).is_some() {
         Vec::new()
     } else if let Some(range) = app.session.cell_range() {
         wordcraft_engine::cmd::table_mouse::cell_rects(layout, &app.session.doc, range)
+    } else if let Some(ll) = app.session.list_label_selection() {
+        layout.list_label_rects(ll.sel.focus.story, ll.num, ll.level)
     } else if !app.session.sel.is_collapsed() {
         match app.session.column_segments() {
             Some(segs) => segs.iter().flat_map(|(a, b)| layout.selection_rects(&app.session.doc, a, b, app.session.page_hint)).collect(),
@@ -606,6 +611,8 @@ fn live_selection_screen_rects(app: &mut WordApp, pages: &[PlacedPage]) -> Vec<R
         Vec::new()
     } else if let Some(range) = app.session.cell_range() {
         wordcraft_engine::cmd::table_mouse::cell_rects(&layout, &app.session.doc, range)
+    } else if let Some(ll) = app.session.list_label_selection() {
+        layout.list_label_rects(ll.sel.focus.story, ll.num, ll.level)
     } else if !app.session.sel.is_collapsed() {
         match app.session.column_segments() {
             Some(segs) => segs.iter().flat_map(|(a, b)| layout.selection_rects(&app.session.doc, a, b, app.session.page_hint)).collect(),

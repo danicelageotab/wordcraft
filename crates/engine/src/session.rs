@@ -30,7 +30,7 @@ use crate::prefs;
 use crate::snapshot as snapshot_types;
 use crate::view;
 pub(crate) use doc_state::Widened;
-pub use doc_state::{CellRange, ColumnBlock, FindState, MathEdit, Selection, UNDO_LIST_MAX, next_math_session};
+pub use doc_state::{CellRange, ColumnBlock, FindState, ListLabelSelection, MathEdit, Selection, UNDO_LIST_MAX, next_math_session};
 use doc_state::{TypedWord, Undo, doc_bib_style};
 use ime_state::ImeCaretState;
 pub use locale::set_system_locale;
@@ -261,6 +261,8 @@ pub struct Session {
     /// A selection widened to whole table cells or rows, and where it really runs (see
     /// [`Session::sel_ends`]).
     pub(crate) widened: Option<Widened>,
+    /// Selected list numbering (see [`Session::list_label_selection`]).
+    pub list_label: Option<ListLabelSelection>,
     /// Where the last edits happened, oldest first (at most [`EDIT_MARKS`]), for Go Back
     /// (Shift+F5). Positions aren't mapped through later edits; they're clamped when used.
     edit_marks: Vec<Pos>,

@@ -604,9 +604,13 @@ fn draw_label_and_hyphen(ctx: &LineContext<'_, '_, '_>, out: &mut Vec<Draw>) {
             }
             return draw_hyphen(ctx, out);
         }
+        let label_bg = (label.width > 0.0).then(|| first.and_then(|style| style.rc.highlight.or(style.rc.shading))).flatten();
+        if let Some(color) = label_bg {
+            out.push(Draw::Fill { rect: Rect::new(gx, ctx.top, label.width.max(0.0), ctx.line.height), color, alpha: ctx.alpha, text_bg: true });
+        }
         for run in &label.runs {
             let Some(style) = ctx.pl.styles.get(run.style as usize) else { continue };
-            let color = del_color.unwrap_or_else(|| ctx.ink(&style.rc.color, None));
+            let color = del_color.unwrap_or_else(|| ctx.ink(&style.rc.color, label_bg));
             // Each deleted character shows as #.
             let hash = (del_mark == Some(DeleteMark::Hash)).then(|| style.face.glyph_for('#'));
             out.push(Draw::Glyphs {
@@ -626,8 +630,8 @@ fn draw_label_and_hyphen(ctx: &LineContext<'_, '_, '_>, out: &mut Vec<Draw>) {
                 text: run.text.clone(),
                 link: None,
                 ranges: Vec::new(),
-                text_bg: None,
-                x_scale: 1.0,
+                text_bg: label_bg,
+                x_scale: style.rc.scale / 100.0,
             });
         }
         // Struck through or underlined once, across the whole number, in its first run's size.
@@ -643,7 +647,33 @@ fn draw_label_and_hyphen(ctx: &LineContext<'_, '_, '_>, out: &mut Vec<Draw>) {
             };
             if let Some((y, stroke)) = line {
                 let width = (style.size / 18.0).max(0.5);
-                out.push(Draw::Line { x0: gx, y0: y, x1: gx + label.width, y1: y, width, color, stroke, alpha: ctx.alpha, text_bg: None });
+                out.push(Draw::Line { x0: gx, y0: y, x1: gx + label.width, y1: y, width, color, stroke, alpha: ctx.alpha, text_bg: label_bg });
+            }
+        } else if del_mark.is_none()
+            && let Some(style) = first
+        {
+            let color = ctx.ink(&style.rc.color, label_bg);
+            let width = (style.size / 18.0).max(0.5);
+            if style.rc.underline != Underline::None {
+                let y = ctx.base - style.shift + style.size * 0.12;
+                let ucolor = style.rc.underline_color.unwrap_or(color);
+                let w = if style.rc.underline == Underline::Thick { width * 2.0 } else { width };
+                out.push(Draw::Line {
+                    x0: gx,
+                    y0: y,
+                    x1: gx + label.width,
+                    y1: y,
+                    width: w,
+                    color: ucolor,
+                    stroke: stroke_of(style.rc.underline),
+                    alpha: ctx.alpha,
+                    text_bg: label_bg,
+                });
+            }
+            if style.rc.strike || style.rc.double_strike {
+                let y = ctx.base - style.shift - style.size * 0.28;
+                let stroke = if style.rc.double_strike { Stroke::Double } else { Stroke::Solid };
+                out.push(Draw::Line { x0: gx, y0: y, x1: gx + label.width, y1: y, width, color, stroke, alpha: ctx.alpha, text_bg: label_bg });
             }
         }
     }

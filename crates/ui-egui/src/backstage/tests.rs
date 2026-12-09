@@ -258,6 +258,29 @@ fn recovery_page_keeps_dismissed_copies_and_confirms_discard() {
 
 #[test]
 #[cfg(not(target_arch = "wasm32"))]
+fn recovery_restore_into_start_screen_closes_backstage_and_clears_no_document() {
+    let (mut app, root) = recovery_app();
+    // Mirror startup on File > Home (`start_screen()` sets `no_document` on the blank document).
+    app.start_screen();
+    assert!(!app.has_document());
+    let mut h = recovery_harness(app);
+    settle_recovery(&mut h);
+    assert!(h.state().ui.backstage && h.state().ui.backstage_page == "recover");
+    let initial_doc = h.state().session.document_id();
+    h.get_by_label("Restore").click();
+    settle_recovery(&mut h);
+    assert_ne!(h.state().session.document_id(), initial_doc);
+    assert_eq!(h.state().session.documents().len(), 1, "replaces the untouched blank document");
+    assert!(!h.state().ui.backstage, "Backstage closes after restoring into an untouched blank");
+    assert!(h.state().has_document(), "no_document clears once the restored document is shown");
+    assert!(h.state().session.dirty);
+    assert_eq!(h.state().session.doc.plain_text(wordcraft_doc::StoryRef::Body), "Recovered synthetic work");
+    drop(h);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
 fn recovery_restore_opens_beside_unsaved_work_without_autosave_permission() {
     let (app, root) = recovery_app();
     let mut h = recovery_harness(app);

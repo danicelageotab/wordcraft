@@ -24,6 +24,7 @@ use wordcraft_ui_egui::{Services, WordApp};
 
 mod font_store;
 mod recent_store;
+mod recovery_store;
 const CANVAS_ID: &str = "wordcraft_canvas";
 const LOADING_ID: &str = "wordcraft_loading";
 
@@ -128,6 +129,9 @@ pub fn start() {
                     let doc = if sample { wordcraft_engine::sample::sample_document() } else { wordcraft_engine::blank_document(&region) };
                     let mut session = Session::new(doc);
                     session.system_region = region;
+                    recovery_store::enable(&mut session, ctx.clone());
+                    let flush_recovery = Rc::new(Cell::new(false));
+                    install_recovery_flush(&flush_recovery, &ctx);
                     let messages = Rc::new(RefCell::new(Vec::new()));
                     let mut services = services(&host, ctx.clone(), dirty, messages.clone(), intake, web_paste.clone());
                     recent_store::connect(&mut services, ctx.clone());
@@ -168,6 +172,7 @@ pub fn start() {
                         frame_nr,
                         focused: browser_focused,
                         clear_pending_paste: web_paste.clear_pending,
+                        flush_recovery,
                     }))
                 }),
             )
@@ -227,6 +232,9 @@ struct WebShell {
     /// Set when an async `read_clipboard` completes without offering any flavors or a DOM paste
     /// supersedes it, so a stale `pending_paste_command` does not run on a later paste.
     clear_pending_paste: Rc<Cell<bool>>,
+    /// Set on `visibilitychange` (hidden) / `pagehide` / `beforeunload` so the next frame flushes
+    /// any unsaved recovery snapshot to IndexedDB immediately.
+    flush_recovery: Rc<Cell<bool>>,
 }
 
 impl eframe::App for WebShell {
@@ -236,6 +244,9 @@ impl eframe::App for WebShell {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         if self.clear_pending_paste.replace(false) {
             self.app.clear_pending_paste();
+        }
+        if self.flush_recovery.replace(false) {
+            self.app.session.flush_recovery_now();
         }
         let msgs = std::mem::take(&mut *self.messages.borrow_mut());
         for msg in msgs {
@@ -720,4 +731,30 @@ fn guard_unload(dirty: Rc<Cell<bool>>, files: Arc<BrowserFiles>) -> Result<(), S
     // The listener lives as long as the page.
     on_unload.forget();
     Ok(())
+}
+
+/// Ask the browser runner to flush any pending recovery snapshot when the tab hides or unloads.
+fn install_recovery_flush(flag: &Rc<Cell<bool>>, ctx: &egui::Context) {
+    let Some(window) = web_sys::window() else { return };
+    let register = |target: &web_sys::EventTarget, event: &str, only_hidden: bool| {
+        let flag = Rc::clone(flag);
+        let ctx = ctx.clone();
+        let cb = wasm_bindgen::closure::Closure::<dyn FnMut(web_sys::Event)>::new(move |_e: web_sys::Event| {
+            if only_hidden
+                && let Some(doc) = web_sys::window().and_then(|w| w.document())
+                && doc.visibility_state() != web_sys::VisibilityState::Hidden
+            {
+                return;
+            }
+            flag.set(true);
+            ctx.request_repaint();
+        });
+        let _ = target.add_event_listener_with_callback(event, cb.as_ref().unchecked_ref());
+        cb.forget();
+    };
+    if let Some(doc) = window.document() {
+        register(doc.as_ref(), "visibilitychange", true);
+    }
+    register(window.as_ref(), "pagehide", false);
+    register(window.as_ref(), "beforeunload", false);
 }

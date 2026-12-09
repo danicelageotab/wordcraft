@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::sync::Arc;
 use wordcraft_doc::para::InlineObject;
-use wordcraft_doc::props::{CharProps, NumRef};
+use wordcraft_doc::props::CharProps;
 
 use wordcraft_doc::{Block, Document, Paragraph, Pos, RevisionKind, StoryRef, para_block};
 

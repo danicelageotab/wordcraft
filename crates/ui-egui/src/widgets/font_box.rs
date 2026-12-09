@@ -108,7 +108,7 @@ impl WordApp {
         if let Some(catalog) = &self.font_catalog {
             return Arc::clone(catalog);
         }
-        Arc::clone(Catalog::global())
+        crate::app::fonts::global_font_catalog()
     }
 
     /// The font pickers' remembered state: stars and the one recent-fonts list.

@@ -1,6 +1,8 @@
-#[cfg(not(target_arch = "wasm32"))]
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 
+use craft::font_manager::Catalog;
+use craft::font_manager::craft_font_catalog::{Limits, Os, Source};
 #[cfg(not(target_arch = "wasm32"))]
 use craft::ui::fonts::SystemCandidates;
 use craft::ui::fonts::{EmbeddedFace, I18nScripts, UiFonts};
@@ -96,6 +98,82 @@ pub fn install_ui_fonts(ctx: &egui::Context, lang: Lang) -> Stack {
     stack
 }
 
+/// Limits when mirroring WordCraft's bundled and user-installed fonts into a [`Catalog`].
+/// Generous enough for bundled faces, host stand-ins and up to the web shell's 500
+/// browser-loaded local fonts (including variable-font named instances).
+const CATALOG_SYNC_LIMITS: Limits = Limits { max_file_bytes: 128 << 20, max_faces_per_file: 256, max_added_faces: 8_192 };
+
+/// Tracks what has been mirrored from a [`wordcraft_fonts::FontDb`] into a [`Catalog`].
+#[derive(Default)]
+pub(crate) struct CatalogSyncState {
+    bundled_loaded: bool,
+    synced_generation: Option<u64>,
+    synced_user_ids: Vec<u32>,
+}
+
+impl CatalogSyncState {
+    const fn new() -> Self {
+        Self { bundled_loaded: false, synced_generation: None, synced_user_ids: Vec::new() }
+    }
+}
+/// Mirrors WordCraft's bundled fonts and `db`'s user-installed fonts into `catalog`, and marks
+/// `catalog` ready on platforms without OS font folders (`Os::None`, such as `wasm32`) where a
+/// background thread scan cannot run.
+pub(crate) fn sync_catalog(catalog: &Catalog, db: &wordcraft_fonts::FontDb, state: &mut CatalogSyncState) {
+    if !state.bundled_loaded {
+        for bytes in wordcraft_fonts::bundled() {
+            let _ = catalog.add_bytes(bytes.to_vec(), Source::Bundled, &CATALOG_SYNC_LIMITS);
+        }
+        for font in wordcraft_fonts::CRAFT_FONTS {
+            let _ = catalog.add_bytes(font.bytes.to_vec(), Source::Bundled, &CATALOG_SYNC_LIMITS);
+        }
+        state.bundled_loaded = true;
+    }
+    let generation = db.generation();
+    if state.synced_generation != Some(generation) {
+        let current = db.user_font_blobs();
+        let removed = state.synced_user_ids.iter().any(|id| !current.iter().any(|(cur_id, _)| cur_id == id));
+        if removed {
+            let _ = catalog.remove_added(Source::User);
+            state.synced_user_ids.clear();
+        }
+        for (id, bytes) in current {
+            if !state.synced_user_ids.contains(&id) {
+                let _ = catalog.add_bytes(bytes.as_ref().clone(), Source::User, &CATALOG_SYNC_LIMITS);
+                state.synced_user_ids.push(id);
+            }
+        }
+        state.synced_generation = Some(generation);
+    }
+    if catalog.env().os == Os::None && !catalog.is_ready() {
+        let _ = catalog.rescan();
+    }
+}
+
+/// Ensures [`Catalog::global`] has WordCraft's bundled and user-installed fonts (and is ready on
+/// platforms without OS font folders, such as `wasm32`) before returning a handle to it.
+pub(crate) fn global_font_catalog() -> Arc<Catalog> {
+    sync_global_font_catalog();
+    Arc::clone(Catalog::global())
+}
+
+/// Mirrors any newly added or removed [`wordcraft_fonts::FontDb`] fonts into [`Catalog::global`].
+pub(crate) fn sync_global_font_catalog() {
+    static READY: AtomicBool = AtomicBool::new(false);
+    static GENERATION: AtomicU64 = AtomicU64::new(u64::MAX);
+    static STATE: Mutex<CatalogSyncState> = Mutex::new(CatalogSyncState::new());
+
+    let db = wordcraft_fonts::FontDb::global();
+    let generation = db.generation();
+    if READY.load(Ordering::Acquire) && GENERATION.load(Ordering::Acquire) == generation {
+        return;
+    }
+    let mut state = STATE.lock().unwrap_or_else(PoisonError::into_inner);
+    sync_catalog(Catalog::global(), db, &mut state);
+    GENERATION.store(state.synced_generation.unwrap_or(generation), Ordering::Release);
+    READY.store(true, Ordering::Release);
+}
+
 impl WordApp {
     /// Fonts were added or removed (a command, the web shell loading stored fonts): lay out
     /// again and refresh the font lists and their previews.
@@ -106,6 +184,13 @@ impl WordApp {
             return;
         }
         self.font_generation = generation;
+        #[cfg(test)]
+        let sync_global = self.font_catalog.is_none();
+        #[cfg(not(test))]
+        let sync_global = true;
+        if sync_global {
+            sync_global_font_catalog();
+        }
         self.session.relayout();
         self.previews.fonts_changed();
         ctx.request_repaint();
@@ -119,6 +204,34 @@ mod tests {
     use craft::ui::fonts::{Sample, missing_glyphs};
 
     use super::*;
+
+    #[test]
+    fn sync_catalog_marks_os_none_ready_and_tracks_user_fonts() {
+        let env = craft::font_manager::craft_font_catalog::FontEnv { os: Os::None, ..Default::default() };
+        let catalog = Catalog::new(env).with_font_service(false);
+        let db = wordcraft_fonts::FontDb::with_font_dirs(Vec::new());
+        let mut state = CatalogSyncState::default();
+
+        assert!(!catalog.is_ready(), "fresh Os::None catalog starts unready");
+        sync_catalog(&catalog, &db, &mut state);
+        assert!(catalog.is_ready(), "Os::None catalog is marked ready without waiting on a background thread");
+        let families = catalog.families();
+        assert!(families.iter().any(|f| f == "Inter"), "bundled Inter is synced: {families:?}");
+        assert!(families.iter().any(|f| f == "Source Serif 4"), "bundled Source Serif 4 is synced: {families:?}");
+
+        // Installing a user font (as web `font.add` / IndexedDB / Local Font Access does) surfaces it in the catalog.
+        let defs = egui::FontDefinitions::default();
+        let hack_bytes: &[u8] = defs.font_data.get("Hack").expect("egui default Hack font").font.as_ref().as_ref();
+        db.install_font("Hack-Regular.ttf", hack_bytes).expect("install Hack user font");
+        sync_catalog(&catalog, &db, &mut state);
+        assert!(catalog.families().iter().any(|f| f == "Hack"), "installed user font appears in catalog");
+
+        // Removing that user font drops it from the catalog while preserving bundled fonts.
+        db.remove_user_font("Hack").expect("remove Hack user font");
+        sync_catalog(&catalog, &db, &mut state);
+        assert!(!catalog.families().iter().any(|f| f == "Hack"), "removed user font leaves catalog");
+        assert!(catalog.families().iter().any(|f| f == "Inter"), "bundled fonts stay after user font removal");
+    }
 
     /// A name in every script the app ships must draw in the window caption, comments and the
     /// recent list, which use the interface faces.

@@ -1600,3 +1600,55 @@ fn web_recent_host_entry_put_back_after_clear_or_remove_keeps_display_name() {
         assert_eq!(h.state().recent_open_path("drive:synthetic-1"), "Same name.docx", "after {command}");
     }
 }
+
+#[test]
+fn web_recent_compare_result_in_place_is_not_the_host_entry() {
+    let fixture = WebRecentFixture::new();
+    let files = Arc::new(ScriptedFiles::new().in_browser());
+    let alpha = docx_bytes("Alpha");
+    let mut h = harness(fixture.app(&files, true), egui::vec2(1440.0, 900.0));
+    fixture.host_opens.borrow_mut().push(crate::HostOpen {
+        name: "Same name.docx".into(),
+        source_id: Some("drive:synthetic-1".into()),
+        bytes: Arc::from(alpha.as_slice()),
+    });
+    h.run_steps(3);
+    assert!(h.state().find_open_recent("drive:synthetic-1").is_some());
+
+    // Compare leaves an untitled result in place of the Drive document: it is no longer that file.
+    h.state_mut().run("review.compare", json!({"text": "Beta", "showIn": "new"})).unwrap();
+    assert!(h.state().session.path.is_none(), "the result is untitled");
+    assert!(h.state().find_open_recent("drive:synthetic-1").is_none(), "the Recent entry does not switch to the untitled result");
+    assert_eq!(h.state().current_recent_key(), None);
+
+    // A password set on the result keeps the Drive file's cached bytes.
+    h.state_mut().run("file.encrypt", json!({"password": "pw"})).unwrap();
+    assert_eq!(fixture.stored.borrow().get("drive:synthetic-1").map(Vec::as_slice), Some(alpha.as_slice()));
+}
+
+#[test]
+fn web_recent_downloaded_save_of_reopened_host_entry_rebinds_to_its_file() {
+    let fixture = WebRecentFixture::new();
+    let files = Arc::new(ScriptedFiles::answering([Picked::Downloaded("Same name.docx".into())]).in_browser());
+    let alpha = docx_bytes("Alpha");
+    fixture.stored.borrow_mut().insert("drive:synthetic-1".into(), alpha.clone());
+    let mut a = fixture.app(&files, true);
+    a.ui.recent = vec!["drive:synthetic-1".into()];
+    a.ui.recent_names.insert("drive:synthetic-1".into(), "Same name.docx".into());
+
+    // A standalone page reopens the Drive entry from Recent; its first Save is a Save As download.
+    let mut h = file_page(a, "open");
+    recent_row(&h, "Same name.docx").expect("recent row shown").click();
+    h.run_steps(4);
+    assert_eq!(h.state().session.doc.plain_text(wordcraft_doc::StoryRef::Body), "Alpha");
+    h.state_mut().run("text.insert", json!({"text": " edited"})).unwrap();
+    h.state_mut().run("file.save", json!({})).unwrap();
+    h.run_steps(2);
+    assert!(files.requests()[0].save_as, "first save of a Recent-reopened document is a Save As");
+    assert!(fixture.stored.borrow().contains_key("Same name.docx"), "the download is cached under its file name");
+
+    // The document is that file now: a password forgets its plaintext there, not the Drive entry's.
+    h.state_mut().run("file.encrypt", json!({"password": "pw"})).unwrap();
+    assert!(!fixture.stored.borrow().contains_key("Same name.docx"), "no plaintext copy stays cached");
+    assert_eq!(fixture.stored.borrow().get("drive:synthetic-1").map(Vec::as_slice), Some(alpha.as_slice()));
+}

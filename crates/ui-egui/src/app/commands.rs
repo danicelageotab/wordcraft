@@ -476,8 +476,9 @@ impl WordApp {
     }
 
     /// Web: store a document opened from bytes for reopening from Recent, invalidate prior
-    /// plaintext after `file.encrypt`, and mark documents reopened from browser recent storage
-    /// so their first hosted Save uses `saveAs: true`.
+    /// plaintext after `file.encrypt`, mark documents reopened from browser recent storage so
+    /// their first hosted Save uses `saveAs: true`, and unbind a document left without a file from
+    /// the host source it was opened as.
     fn keep_web_recent(&mut self, id: &str, params: &Value, result: &Value) {
         if id == "file.encrypt" {
             if self.session.password.is_some() {
@@ -485,7 +486,9 @@ impl WordApp {
             }
             return;
         }
-        if matches!(id, "file.new" | "file.newFromTemplate") && self.session.path.is_none() {
+        // File › New, or the untitled result `tools.compare` leaves in place of the document: it is
+        // no longer the host file, so Recent, Encrypt and Save never treat it as that entry.
+        if self.session.path.is_none() {
             self.doc_recent_keys.remove(&self.session.document_id());
             return;
         }

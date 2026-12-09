@@ -445,9 +445,6 @@ impl WordApp {
                             let _ = self.session.with_document(save.document, |s| s.path = Some(path.clone()));
                         }
                         self.recent_reopened.remove(&save.document);
-                        if save.save_as {
-                            self.doc_recent_keys.remove(&save.document);
-                        }
                         Some(path)
                     } else {
                         let existing = if save.document == current {
@@ -463,7 +460,15 @@ impl WordApp {
                     };
                     if let Some(path) = settled_path {
                         let path_str = path.to_string_lossy().to_string();
-                        let recent_key = if !save.save_as { save.recent_key.clone().unwrap_or_else(|| path_str.clone()) } else { path_str.clone() };
+                        // A Save As (hosted, or a standalone download) made the document its own file: it
+                        // is no longer the host source it was opened or reopened as, so a later Encrypt
+                        // forgets this file's cached bytes rather than the source's.
+                        let recent_key = if save.save_as {
+                            self.doc_recent_keys.remove(&save.document);
+                            path_str.clone()
+                        } else {
+                            save.recent_key.clone().unwrap_or_else(|| path_str.clone())
+                        };
                         if recent_key != path_str {
                             self.ui.recent_names.insert(recent_key.clone(), path_str);
                         }
@@ -941,28 +946,29 @@ impl WordApp {
         r
     }
 
-    /// Recent storage key for the active document: its host source ID when opened with one, else its path.
+    /// Recent storage key for the active document: its host source ID when opened with one, else
+    /// its path. `None` while it has no file.
     pub(crate) fn current_recent_key(&self) -> Option<String> {
-        let doc_id = self.session.document_id();
-        if let Some(key) = self.doc_recent_keys.get(&doc_id) {
-            return Some(key.clone());
-        }
-        self.session.path.as_ref().map(|p| p.to_string_lossy().to_string())
+        let path = self.session.path.as_ref()?;
+        Some(self.doc_recent_keys.get(&self.session.document_id()).cloned().unwrap_or_else(|| path.to_string_lossy().into_owned()))
     }
 
     /// Put the active document at the front of Recent under [`Self::current_recent_key`]. A
     /// host-keyed entry gets its display name back when Remove, Clear or eviction dropped it, so the
     /// entry put back never shows, or reopens as, the raw source ID. `false` when no file is open.
     pub(crate) fn push_current_recent(&mut self) -> bool {
-        let Some(key) = self.current_recent_key() else {
+        let Some(path) = self.session.path.as_ref() else {
             return false;
         };
-        if !self.ui.recent_names.contains_key(&key)
-            && self.doc_recent_keys.contains_key(&self.session.document_id())
-            && let Some(path) = &self.session.path
-        {
-            self.ui.recent_names.insert(key.clone(), path.to_string_lossy().into_owned());
-        }
+        let key = match self.doc_recent_keys.get(&self.session.document_id()) {
+            Some(key) => {
+                if !self.ui.recent_names.contains_key(key) {
+                    self.ui.recent_names.insert(key.clone(), path.to_string_lossy().into_owned());
+                }
+                key.clone()
+            }
+            None => path.to_string_lossy().into_owned(),
+        };
         self.push_recent_path(key);
         true
     }
@@ -982,19 +988,18 @@ impl WordApp {
     }
 
     /// Find an already-open document matching recent entry `key` without confusing distinct host
-    /// source IDs (or local files) that share the same display filename.
+    /// source IDs (or local files) that share the same display filename. Only a document still in
+    /// its file counts: `tools.compare` can leave an untitled result in place of a host-keyed one.
     pub(crate) fn find_open_recent(&self, key: &str) -> Option<u64> {
-        if let Some((&doc_id, _)) = self.doc_recent_keys.iter().find(|(id, k)| k.as_str() == key && self.session.is_open(**id)) {
-            return Some(doc_id);
+        let documents = self.session.documents();
+        if let Some(doc) = documents.iter().find(|doc| doc.path.is_some() && self.doc_recent_keys.get(&doc.id).is_some_and(|k| k.as_str() == key)) {
+            return Some(doc.id);
         }
         if self.ui.recent_names.contains_key(key) {
             return None;
         }
         let target = std::path::Path::new(key);
-        self.session
-            .documents()
-            .into_iter()
-            .find_map(|doc| (!self.doc_recent_keys.contains_key(&doc.id) && doc.path.as_deref() == Some(target)).then_some(doc.id))
+        documents.iter().find(|doc| !self.doc_recent_keys.contains_key(&doc.id) && doc.path.as_deref() == Some(target)).map(|doc| doc.id)
     }
 
     /// Move `path` to the front of the Recent list, evicting any entries past `MAX_RECENT`.

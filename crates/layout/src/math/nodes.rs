@@ -129,18 +129,32 @@ impl Ctx {
                 _ => (false, false),
             };
             let rs = wordcraft_fonts::word::resolve(&fam, bold, italic);
-            let mut b = self.text_atom(TextAtom {
-                face: rs.face,
-                text: &r.text,
-                size,
-                level: 0,
-                color,
-                synth: (rs.synth_bold, rs.synth_italic),
-                path,
-                k0: u0,
-            });
-            b.glyph = None;
-            out.push(RunPart::Atom(b.cls(Cls::Ord)));
+            // Characters the text font lacks (a math symbol in normal text) come from a fallback
+            // font, as in body text, not as missing-glyph boxes: one atom per run of one face.
+            let db = FontDb::global();
+            let mut push = |text: &str, k0: usize, fallback: Option<FaceRef>| {
+                let (face, synth) = match fallback {
+                    Some(f) => (f, (bold && f.weight < 600.0, italic && !f.italic)),
+                    None => (rs.face, (rs.synth_bold, rs.synth_italic)),
+                };
+                let mut b = self.text_atom(TextAtom { face, text, size, level: 0, color, synth, path, k0: u0 + k0 });
+                b.glyph = None;
+                out.push(RunPart::Atom(b.cls(Cls::Ord)));
+            };
+            let (mut seg_at, mut seg_k0, mut seg_face) = (0usize, 0usize, None::<FaceRef>);
+            for (k, (at, c)) in r.text.char_indices().enumerate() {
+                let face = if rs.face.covers(c) || c.is_whitespace() || c.is_control() {
+                    None
+                } else {
+                    db.fallback_styled(c, rs.face.id(), bold, italic).map(|f| FaceRef::of(&f))
+                };
+                if k > 0 && face.map(|f| f.id()) != seg_face.map(|f| f.id()) {
+                    push(&r.text[seg_at..at], seg_k0, seg_face);
+                    (seg_at, seg_k0) = (at, k);
+                }
+                seg_face = face;
+            }
+            push(&r.text[seg_at..], seg_k0, seg_face);
             return out;
         }
         // Map characters (math alphabets, operators) and split into atoms by class.

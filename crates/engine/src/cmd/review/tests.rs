@@ -2411,3 +2411,184 @@ fn simple_markup_draws_a_red_change_bar_and_no_marks() {
     let none = DisplayOptions { markup: false, simple_markup: false, revisions: s.prefs.markup.clone(), ..Default::default() };
     assert!(lines(&page_display(&s.doc, page, &none)).is_empty(), "No Markup: no bar");
 }
+
+/// GEOAPP-2001: `review.showMarkup` sets markup type filters directly, and `review.changes`,
+/// `review.nextChange`/`previousChange`, and `review.accept`/`reject` respect the active Show
+/// Markup filter so hidden formatting changes are skipped and never resolved by mistake.
+#[test]
+fn show_markup_filters_navigation_listing_and_single_accept_reject() {
+    let mut s = Session::new(Document::new());
+    s.view.proofing = false;
+    s.run("document.setText", &json!({"text": "Alpha Beta\nGamma"})).unwrap();
+    s.run("review.trackChanges", &json!({"value": true})).unwrap();
+    // Paragraph 0: format "Alpha" bold, insert "X" before "Beta".
+    s.run("select.range", &json!({"anchor": {"block": 0, "off": 0}, "focus": {"block": 0, "off": 5}})).unwrap();
+    s.run("format.bold", &json!({"value": true})).unwrap();
+    s.run("caret.set", &json!({"pos": {"block": 0, "off": 6}})).unwrap();
+    s.run("text.insert", &json!({"text": "X"})).unwrap();
+    // Paragraph 1: center-align (paragraph formatting change).
+    s.run("caret.set", &json!({"pos": {"block": 1, "off": 0}})).unwrap();
+    s.run("para.alignCenter", &json!({})).unwrap();
+
+    // Filtering formatting off via `review.showMarkup` keeps All Markup active.
+    let r = s.run("review.showMarkup", &json!({"formatting": false})).unwrap();
+    assert_eq!(r["value"], true, "filtering one category does not switch to No Markup");
+    assert_eq!(r["formatting"], false);
+    assert_eq!(r["insertionsDeletions"], true);
+    assert_eq!(s.view.markup, wordcraft_layout::display::MarkupView::All);
+
+    // `review.changes` supports `shownOnly` and `kind` filtering.
+    let all = s.run("review.changes", &json!({})).unwrap();
+    assert_eq!(all.as_array().unwrap().len(), 3, "all changes: {all}");
+    let shown = s.run("review.changes", &json!({"shownOnly": true})).unwrap();
+    let shown_kinds: Vec<_> = shown.as_array().unwrap().iter().map(|c| c["kind"].as_str().unwrap()).collect();
+    assert_eq!(shown_kinds, vec!["insert"], "only insertions/deletions shown: {shown}");
+    let only_fmt = s.run("review.changes", &json!({"kind": "format"})).unwrap();
+    assert_eq!(only_fmt.as_array().unwrap().len(), 2, "two formatting changes: {only_fmt}");
+    let multi = s.run("review.changes", &json!({"kind": ["insert", "format"]})).unwrap();
+    assert_eq!(multi.as_array().unwrap().len(), 3);
+    assert!(s.run("review.changes", &json!({"kind": "bogus"})).is_err());
+
+    // Next / Previous Change skips both run and paragraph formatting changes.
+    s.run("caret.docStart", &json!({})).unwrap();
+    s.run("review.nextChange", &json!({})).unwrap();
+    assert_eq!((s.sel.anchor.path.0.as_slice(), s.sel.anchor.off, s.sel.focus.off), (&[0][..], 6, 7), "jumps straight to insertion X");
+    s.run("review.nextChange", &json!({})).unwrap();
+    assert_eq!((s.sel.anchor.path.0.as_slice(), s.sel.anchor.off, s.sel.focus.off), (&[0][..], 6, 7), "wraps past hidden para formatting back to X");
+
+    // Caret inside hidden formatting change: Accept does NOT resolve it, moves to shown insertion.
+    s.run("caret.set", &json!({"pos": {"block": 0, "off": 2}})).unwrap();
+    s.run("review.accept", &json!({})).unwrap();
+    assert!(s.doc.body[0].as_para().unwrap().props_at(2).fmt_change.is_some(), "hidden formatting change untouched");
+    assert_eq!((s.sel.anchor.off, s.sel.focus.off), (6, 7), "jumped to the shown insertion instead");
+
+    // Switch filter: hide insertions/deletions, show formatting only.
+    s.run("review.showMarkup", &json!({"insertionsDeletions": false, "formatting": true})).unwrap();
+    // A second author formats the inserted "X" so the same run has both ins + fmt_change.
+    s.author = "Bo".into();
+    s.run("select.range", &json!({"anchor": {"block": 0, "off": 6}, "focus": {"block": 0, "off": 7}})).unwrap();
+    s.run("format.italic", &json!({"value": true})).unwrap();
+    assert!(s.doc.body[0].as_para().unwrap().props_of_char(6).ins.is_some());
+    assert!(s.doc.body[0].as_para().unwrap().props_of_char(6).fmt_change.is_some());
+    // Rejecting at caret on "X" with only formatting shown reverts italic but keeps the insertion tracked.
+    s.run("caret.set", &json!({"pos": {"block": 0, "off": 6}})).unwrap();
+    s.run("review.reject", &json!({})).unwrap();
+    let p0 = s.doc.body[0].as_para().unwrap();
+    assert!(p0.plain_text().contains("XBeta"), "insertion X was not deleted when insertionsDeletions is hidden");
+    assert!(p0.props_of_char(6).ins.is_some(), "insertion remains tracked");
+    assert!(p0.props_of_char(6).fmt_change.is_none(), "formatting change on X was rejected");
+    assert_ne!(p0.props_of_char(6).italic, Some(true), "italic reverted by reject");
+    // With both categories off, navigation and single accept/reject are no-ops.
+    s.run("review.showMarkup", &json!({"insertionsDeletions": false, "formatting": false})).unwrap();
+    s.run("caret.set", &json!({"pos": {"block": 0, "off": 2}})).unwrap();
+    s.run("review.nextChange", &json!({})).unwrap();
+    assert_eq!((s.sel.anchor.off, s.sel.focus.off), (2, 2));
+    s.run("review.accept", &json!({})).unwrap();
+    assert!(s.doc.body[0].as_para().unwrap().props_at(2).fmt_change.is_some(), "nothing resolved when all categories hidden");
+}
+
+/// GEOAPP-2001: Accept/Reject All Changes Shown (`shownOnly: true`) resolves only the markup types
+/// currently shown by Show Markup (including run, paragraph, and table changes) while preserving
+/// hidden tracked changes and keeping `doc.revisions` indices valid.
+#[test]
+fn accept_and_reject_all_shown_respect_markup_filter() {
+    let make = || {
+        let mut s = Session::new(Document::new());
+        s.view.proofing = false;
+        s.run("document.setText", &json!({"text": "Alpha Beta"})).unwrap();
+        s.run("review.trackChanges", &json!({"value": true})).unwrap();
+        // Formatting change on "Alpha".
+        s.run("select.range", &json!({"anchor": {"block": 0, "off": 0}, "focus": {"block": 0, "off": 5}})).unwrap();
+        s.run("format.bold", &json!({"value": true})).unwrap();
+        // Paragraph formatting change.
+        s.run("para.alignCenter", &json!({})).unwrap();
+        // Insertion and deletion.
+        s.run("caret.set", &json!({"pos": {"block": 0, "off": 6}})).unwrap();
+        s.run("text.insert", &json!({"text": "New "})).unwrap();
+        s.run("select.range", &json!({"anchor": {"block": 0, "off": 10}, "focus": {"block": 0, "off": 14}})).unwrap();
+        s.run("text.delete", &json!({})).unwrap();
+        s
+    };
+
+    // 1. Hide formatting -> Accept All Changes Shown accepts ins/del, keeps run & para formatting tracked.
+    let mut s = make();
+    s.run("review.showMarkup", &json!({"formatting": false})).unwrap();
+    s.run("review.acceptAll", &json!({"shownOnly": true})).unwrap();
+    let p = s.doc.body[0].as_para().unwrap();
+    assert_eq!(p.plain_text(), "Alpha New ", "insertion kept, deletion removed");
+    assert!(p.run_ranges().all(|(_, c)| c.ins.is_none() && c.del.is_none()), "no ins/del left");
+    assert!(p.props_at(1).fmt_change.is_some(), "run formatting revision preserved");
+    assert!(p.props.fmt_change.is_some(), "paragraph formatting revision preserved");
+    let remaining = s.run("review.changes", &json!({})).unwrap();
+    assert!(remaining.as_array().unwrap().iter().all(|c| c["kind"] == "format"), "only format changes left: {remaining}");
+    assert_eq!(remaining.as_array().unwrap().len(), 2);
+
+    // 2. Hide insertions/deletions -> Reject All Changes Shown reverts formatting, keeps ins/del tracked.
+    let mut s = make();
+    s.run("review.showMarkup", &json!({"insertionsDeletions": false, "formatting": true})).unwrap();
+    s.run("review.rejectAll", &json!({"shownOnly": true})).unwrap();
+    let p = s.doc.body[0].as_para().unwrap();
+    assert_ne!(p.props_at(1).bold, Some(true), "bold formatting rejected");
+    assert!(p.props_at(1).fmt_change.is_none());
+    assert!(p.props.fmt_change.is_none(), "paragraph formatting rejected");
+    assert!(p.plain_text().contains("New Beta"), "insertion and deletion still present");
+    let remaining = s.run("review.changes", &json!({})).unwrap();
+    let kinds: Vec<_> = remaining.as_array().unwrap().iter().map(|c| c["kind"].as_str().unwrap()).collect();
+    assert_eq!(kinds, vec!["insert", "delete"], "ins/del untouched: {remaining}");
+
+    // 3. Both hidden -> shownOnly is a no-op; plain acceptAll still resolves everything.
+    let mut s = make();
+    s.run("review.showMarkup", &json!({"insertionsDeletions": false, "formatting": false})).unwrap();
+    let before = s.doc.clone();
+    s.run("review.acceptAll", &json!({"shownOnly": true})).unwrap();
+    assert_eq!(s.doc, before, "shownOnly with nothing shown changes nothing");
+    s.run("review.acceptAll", &json!({})).unwrap();
+    assert!(s.run("review.changes", &json!({})).unwrap().as_array().unwrap().is_empty(), "plain acceptAll ignores filter");
+}
+
+/// GEOAPP-2001: Show Markup › Ink hides ink strokes in page display, hit-testing, and Ink Replay.
+#[test]
+fn show_markup_ink_filters_ink_display_and_hit_testing() {
+    let mut s = Session::new(Document::from_text("Body"));
+    s.run("draw.stroke", &json!({"page": 0, "points": [[100.0, 100.0], [180.0, 100.0]], "tool": "pen", "width": 3.0})).unwrap();
+    let has_ink_draw = |s: &mut Session| draws(s).0.iter().any(|d| matches!(d, Draw::Ink { .. }));
+    assert!(has_ink_draw(&mut s), "ink shown by default");
+    assert!(crate::cmd::draw::ink_at(&mut s, 0, 140.0, 100.0).is_some(), "ink hit-testable when shown");
+    assert!(!crate::cmd::draw::strokes_in_drawing_order(&mut s).is_empty());
+
+    s.run("review.showMarkup", &json!({"ink": false})).unwrap();
+    assert!(!has_ink_draw(&mut s), "Show Markup › Ink off hides ink strokes");
+    assert!(crate::cmd::draw::ink_at(&mut s, 0, 140.0, 100.0).is_none(), "hidden ink is not hit-testable");
+    assert!(crate::cmd::draw::strokes_in_drawing_order(&mut s).is_empty(), "hidden ink excluded from replay");
+
+    s.run("review.showMarkup", &json!({"ink": true})).unwrap();
+    assert!(has_ink_draw(&mut s), "ink returns when Show Markup › Ink is re-enabled");
+}
+
+/// GEOAPP-2001: Change bars follow the active Show Markup filter for formatting vs insertions/deletions.
+#[test]
+fn change_bars_follow_markup_type_filter() {
+    let mut s = Session::new(Document::new());
+    s.view.proofing = false;
+    s.run("document.setText", &json!({"text": "Format only\nInsert here"})).unwrap();
+    s.run("review.trackChanges", &json!({"value": true})).unwrap();
+    s.run("select.range", &json!({"anchor": {"block": 0, "off": 0}, "focus": {"block": 0, "off": 6}})).unwrap();
+    s.run("format.bold", &json!({"value": true})).unwrap();
+    s.run("caret.set", &json!({"pos": {"block": 1, "off": 0}})).unwrap();
+    s.run("text.insert", &json!({"text": "New "})).unwrap();
+
+    let bar_count = |s: &mut Session| {
+        let (d, body_x) = draws(s);
+        lines(&d).into_iter().filter(|(x0, _, x1, _)| x0 == x1 && *x0 < body_x).count()
+    };
+    assert_eq!(bar_count(&mut s), 2, "both lines have change bars by default");
+
+    s.run("review.showMarkup", &json!({"formatting": false})).unwrap();
+    assert_eq!(bar_count(&mut s), 1, "formatting-only line loses its change bar");
+
+    s.run("review.showMarkup", &json!({"insertionsDeletions": false, "formatting": true})).unwrap();
+    assert_eq!(bar_count(&mut s), 1, "insertion-only line loses its change bar");
+
+    s.run("review.showMarkup", &json!({"insertionsDeletions": false, "formatting": false})).unwrap();
+    assert_eq!(bar_count(&mut s), 0, "no change bars when both categories are hidden");
+}

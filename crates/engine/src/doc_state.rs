@@ -91,6 +91,18 @@ pub(crate) struct Widened {
     pub ends: Selection,
 }
 
+/// Selected list numbering: clicking a list number or bullet selects every label at that
+/// list's level so Font formatting commands style the numbering without altering the item text.
+/// Current only while `Session::sel` still equals `sel`, so any ordinary caret move or text
+/// selection drops it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListLabelSelection {
+    pub sel: Selection,
+    pub num: u32,
+    pub level: u8,
+}
+
 /// Find/replace state.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -131,6 +143,8 @@ pub(super) struct Undo {
     /// The column block or whole cells the selection was (undoing brings the selection back as
     /// it was).
     pub(super) column: Option<ColumnBlock>,
+    /// Selected list numbering (undoing brings the selection back as it was).
+    pub(super) list_label: Option<ListLabelSelection>,
 }
 
 /// The number of edit locations Go Back cycles through (Word: four).

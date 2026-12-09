@@ -346,9 +346,14 @@ pub fn ink_on(s: &Session, layout: &DocLayout, page: usize) -> Vec<PlacedInk> {
         .collect()
 }
 
+/// Whether ink is hidden by Review › Hide Ink or Show Markup › Ink.
+fn ink_hidden(s: &Session) -> bool {
+    s.view.hide_ink || !s.prefs.markup.ink
+}
+
 /// The ink stroke on `page` under (`x`, `y`), topmost first; none while ink is hidden.
 pub fn ink_at(s: &mut Session, page: usize, x: f32, y: f32) -> Option<Pos> {
-    if s.view.hide_ink || !x.is_finite() || !y.is_finite() {
+    if ink_hidden(s) || !x.is_finite() || !y.is_finite() {
         return None;
     }
     let layout = s.layout();
@@ -594,7 +599,7 @@ fn lasso(s: &mut Session, v: &Value) -> CmdResult {
         let pos = Pos { story: *story, path: path.clone(), off: *off };
         let Some(obj) = objects.get(&pos) else { continue };
         let picked = match obj.ink() {
-            Some(_) if s.view.hide_ink => false,
+            Some(_) if ink_hidden(s) => false,
             Some(f) => {
                 // Where the stroke is drawn: turned about its frame's centre.
                 let (cx, cy) = (rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
@@ -792,7 +797,7 @@ fn arrow_pieces(s: &Session, layout: &DocLayout, page: usize, keep: impl Fn(&Pos
         }
         let Some(InlineObject::Shape { kind, freeform: Some(f), float, .. }) = objects.get(&pos) else { continue };
         let Some(fp) = f.paths.first().filter(|_| f.paths.len() == 1) else { continue };
-        let pen = matches!(f.ink, Some(InkTool::Pen | InkTool::Pencil)) && !s.view.hide_ink;
+        let pen = matches!(f.ink, Some(InkTool::Pen | InkTool::Pencil)) && !ink_hidden(s);
         let shape = f.ink.is_none() && *kind == ShapeKind::Freeform && matches!((fp.pts.len(), fp.closed), (2, false) | (3, true));
         if !(pen || shape) || float.rot != 0.0 || float.flip_h || float.flip_v {
             continue;
@@ -908,7 +913,7 @@ fn set_shape(s: &mut Session, pos: &Pos, found: &InkShape) -> Result<(), CmdErro
 /// Every ink stroke in the document with its page, in the order it was drawn: strokes that
 /// don't record their order (from other files) first, in document order, then the rest by order.
 pub fn strokes_in_drawing_order(s: &mut Session) -> Vec<(usize, PlacedInk)> {
-    if s.view.hide_ink {
+    if ink_hidden(s) {
         return Vec::new();
     }
     let layout = s.layout();

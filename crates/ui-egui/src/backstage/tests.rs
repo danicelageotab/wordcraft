@@ -693,6 +693,45 @@ fn backstage_save_as_browse_in_browser_saves_with_save_as_flag() {
     assert_eq!(back.plain_text(wordcraft_doc::StoryRef::Body), "Browser Save As copy");
 }
 
+/// GEOAPP-2004: clicking File > Export > PDF document (*.pdf) and File > Print > Save these
+/// pages as PDF… in browser/hosted mode hands the PDF bytes to `Files::save` with `save_as: false`
+/// and closes Backstage instead of failing silently with `Picked::Unavailable` from `Files::pick`.
+#[test]
+fn backstage_export_and_print_pdf_in_browser_save_pdf_copy() {
+    let files = Arc::new(ScriptedFiles::new().in_browser().saving_suggested());
+    let mut a = app_with_files(&files);
+    a.session = wordcraft_engine::Session::new(wordcraft_doc::Document::from_text("Browser PDF export"));
+    a.session.path = Some(std::path::PathBuf::from("brief.docx"));
+    a.session.dirty = true;
+    let mut h = file_page(a, "home");
+
+    // File > Export > PDF document (*.pdf)
+    h.get_by_label("Export").click();
+    h.run_steps(4);
+    assert_eq!(h.state().ui.backstage_page, "export");
+    h.get_by_label("PDF document (*.pdf)").click();
+    h.run_steps(4);
+    assert!(!h.state().ui.backstage, "backstage closes after browser Export > PDF");
+    assert!(h.state().session.dirty, "exporting PDF leaves the document dirty");
+    let req = files.requests().pop().expect("Export > PDF should invoke Files::save");
+    assert!(!req.save_as, "Export > PDF must send save_as: false");
+    assert_eq!(req.file_name.as_deref(), Some("brief.pdf"));
+    assert!(files.file(std::path::Path::new("brief.pdf")).is_some_and(|b| b.starts_with(b"%PDF-")));
+
+    // File > Print > Save these pages as PDF…
+    h.state_mut().ui.backstage = true;
+    h.state_mut().ui.backstage_page = "print".into();
+    h.run_steps(4);
+    h.get_by_label("Save these pages as PDF…").click();
+    h.run_steps(4);
+    assert!(!h.state().ui.backstage, "backstage closes after browser Print > Save these pages as PDF…");
+    assert!(h.state().session.dirty, "printing to PDF leaves the document dirty");
+    let req = files.requests().pop().expect("Print > Save these pages as PDF… should invoke Files::save");
+    assert!(!req.save_as, "Print > Save these pages as PDF… must send save_as: false");
+    assert_eq!(req.file_name.as_deref(), Some("brief.pdf"));
+    assert!(files.file(std::path::Path::new("brief.pdf")).is_some_and(|b| b.starts_with(b"%PDF-")));
+}
+
 /// The Save As page's own render loop skips the status bar while Backstage is open, so a
 /// write failure (no permission, disk full, a bad path) needs its own place to say why, or
 /// the page just sits there with a Browse… button and no clue.

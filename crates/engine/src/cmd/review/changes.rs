@@ -1,24 +1,74 @@
 use super::{CmdError, CmdResult, InlineObject, Paragraph, Pos, Selection, Session, StoryRef, Value, fmt_revisions, json, p, pos_json, sel_result};
 
+/// Which revision categories a review command navigates, lists, or resolves.
+#[derive(Clone, Copy, Debug)]
+struct ChangeFilter {
+    insertions_deletions: bool,
+    formatting: bool,
+}
+
+impl ChangeFilter {
+    const ALL: Self = Self { insertions_deletions: true, formatting: true };
+
+    fn from_markup(m: &wordcraft_layout::display::MarkupOptions) -> Self {
+        Self { insertions_deletions: m.insertions_deletions, formatting: m.formatting }
+    }
+
+    fn is_empty(self) -> bool {
+        !self.insertions_deletions && !self.formatting
+    }
+
+    fn matches_kind(self, kind: &str) -> bool {
+        match kind {
+            "format" => self.formatting,
+            "insert" | "delete" | "moveFrom" | "moveTo" => self.insertions_deletions,
+            _ => true,
+        }
+    }
+
+    fn matches_char(self, c: &wordcraft_doc::CharProps) -> bool {
+        (self.insertions_deletions && (c.ins.is_some() || c.del.is_some())) || (self.formatting && c.fmt_change.is_some())
+    }
+}
+
 /// Accept or reject the tracked formatting and text of `from..to` in one paragraph (not its mark).
-fn resolve_runs(para: &mut wordcraft_doc::Paragraph, from: usize, to: usize, props: bool, accept: bool) -> Result<(), CmdError> {
-    if props && (para.props.fmt_change.is_some() || para.props.num_change.is_some()) {
+fn resolve_runs(
+    para: &mut wordcraft_doc::Paragraph,
+    from: usize,
+    to: usize,
+    props: bool,
+    accept: bool,
+    filter: ChangeFilter,
+) -> Result<(), CmdError> {
+    if props && filter.formatting && (para.props.fmt_change.is_some() || para.props.num_change.is_some()) {
         fmt_revisions::resolve_para(&mut para.props, accept);
         para.touch();
     }
     let ranges: Vec<(usize, usize, bool, bool, bool)> = para
         .run_ranges()
         .filter(|(r, _)| r.end > from && r.start < to)
-        .map(|(r, c)| (r.start.max(from), r.end.min(to), c.ins.is_some(), c.del.is_some(), c.fmt_change.is_some()))
+        .map(|(r, c)| {
+            (
+                r.start.max(from),
+                r.end.min(to),
+                filter.insertions_deletions && c.ins.is_some(),
+                filter.insertions_deletions && c.del.is_some(),
+                filter.formatting && c.fmt_change.is_some(),
+            )
+        })
         .collect();
     for (a, b, ins, del, fmt) in ranges.into_iter().rev() {
         if (del && accept) || (ins && !accept) {
             para.delete(a, b)?;
         } else if ins || del || fmt {
             para.format(a, b, &|c| {
-                c.ins = None;
-                c.del = None;
-                fmt_revisions::resolve_char(c, accept);
+                if filter.insertions_deletions {
+                    c.ins = None;
+                    c.del = None;
+                }
+                if filter.formatting {
+                    fmt_revisions::resolve_char(c, accept);
+                }
             })?;
         }
     }
@@ -35,18 +85,22 @@ fn resolve_para(
     (from, to): (usize, usize),
     (mark, props): (bool, bool),
     accept: bool,
+    filter: ChangeFilter,
 ) -> Result<Option<usize>, CmdError> {
     let para = s.doc.para_mut(story, path)?;
-    resolve_runs(para, from, to, props, accept)?;
+    resolve_runs(para, from, to, props, accept, filter)?;
     if !mark {
         return Ok(None);
     }
-    if para.mark.fmt_change.is_some() || para.section.as_ref().is_some_and(|x| x.fmt_change.is_some()) {
+    if filter.formatting && (para.mark.fmt_change.is_some() || para.section.as_ref().is_some_and(|x| x.fmt_change.is_some())) {
         fmt_revisions::resolve_char(&mut para.mark, accept);
         if let Some(sec) = para.section.as_deref_mut() {
             fmt_revisions::resolve_section(sec, accept);
         }
         para.touch();
+    }
+    if !filter.insertions_deletions {
+        return Ok(None);
     }
     let (ins, del) = (para.mark.ins, para.mark.del);
     if ins.is_none() && del.is_none() {
@@ -101,44 +155,55 @@ fn remove_trailing_para(s: &mut Session, story: StoryRef, path: &wordcraft_doc::
 
 /// Accept or reject the changes of the table cell `path` is in: the table's, its row's and the
 /// cell's own. Returns whether there were any.
-fn resolve_cell(s: &mut Session, story: StoryRef, path: &wordcraft_doc::Path, accept: bool) -> Result<bool, CmdError> {
+fn resolve_cell(s: &mut Session, story: StoryRef, path: &wordcraft_doc::Path, accept: bool, filter: ChangeFilter) -> Result<bool, CmdError> {
     let Some((tp, r, c)) = path.cell() else { return Ok(false) };
+    let (ins_del, fmt) = (filter.insertions_deletions, filter.formatting);
     let has = s.doc.table(story, &tp).is_some_and(|t| {
         let row = t.rows.get(r);
-        (r == 0 && c == 0 && t.props.fmt_change.is_some())
+        (fmt && r == 0 && c == 0 && t.props.fmt_change.is_some())
             || (c == 0
                 && row.is_some_and(|x| {
-                    x.props.ins.is_some()
-                        || x.props.del.is_some()
-                        || x.props.fmt_change.is_some()
-                        || x.props.exceptions.as_ref().is_some_and(|e| e.fmt_change.is_some())
+                    (ins_del && (x.props.ins.is_some() || x.props.del.is_some()))
+                        || (fmt && (x.props.fmt_change.is_some() || x.props.exceptions.as_ref().is_some_and(|e| e.fmt_change.is_some())))
                 }))
-            || row.and_then(|x| x.cells.get(c)).is_some_and(|x| x.props.ins.is_some() || x.props.del.is_some() || x.props.fmt_change.is_some())
+            || row
+                .and_then(|x| x.cells.get(c))
+                .is_some_and(|x| (ins_del && (x.props.ins.is_some() || x.props.del.is_some())) || (fmt && x.props.fmt_change.is_some()))
     });
     if !has {
         return Ok(false);
     }
     let remove_table = {
         let t = s.doc.table_mut(story, &tp)?;
-        if r == 0 && c == 0 {
+        if fmt && r == 0 && c == 0 {
             fmt_revisions::resolve_table(t, accept);
         }
-        let drop_row = c == 0 && t.rows.get(r).is_some_and(|row| (row.props.del.is_some() && accept) || (row.props.ins.is_some() && !accept));
+        let drop_row =
+            ins_del && c == 0 && t.rows.get(r).is_some_and(|row| (row.props.del.is_some() && accept) || (row.props.ins.is_some() && !accept));
         if drop_row {
             t.delete_row(r);
         } else if let Some(row) = t.rows.get_mut(r) {
             if c == 0 {
-                row.props.ins = None;
-                row.props.del = None;
-                fmt_revisions::resolve_row(row, accept);
+                if ins_del {
+                    row.props.ins = None;
+                    row.props.del = None;
+                }
+                if fmt {
+                    fmt_revisions::resolve_row(row, accept);
+                }
             }
-            let drop_cell = row.cells.get(c).is_some_and(|cell| (cell.props.del.is_some() && accept) || (cell.props.ins.is_some() && !accept));
+            let drop_cell =
+                ins_del && row.cells.get(c).is_some_and(|cell| (cell.props.del.is_some() && accept) || (cell.props.ins.is_some() && !accept));
             if drop_cell {
                 row.cells.remove(c);
             } else if let Some(cell) = row.cells.get_mut(c) {
-                cell.props.ins = None;
-                cell.props.del = None;
-                fmt_revisions::resolve_cell(cell, accept);
+                if ins_del {
+                    cell.props.ins = None;
+                    cell.props.del = None;
+                }
+                if fmt {
+                    fmt_revisions::resolve_cell(cell, accept);
+                }
             }
             if row.cells.is_empty() {
                 t.delete_row(r);
@@ -280,23 +345,25 @@ pub fn move_changes(s: &Session) -> Vec<(Pos, String, bool)> {
 
 /// Accept or reject the tracked text and paragraph marks of the top-level paragraphs in a block
 /// list that is not a story (a note separator).
-fn resolve_loose_blocks(blocks: &mut wordcraft_doc::Blocks, accept: bool) -> Result<(), CmdError> {
+fn resolve_loose_blocks(blocks: &mut wordcraft_doc::Blocks, accept: bool, filter: ChangeFilter) -> Result<(), CmdError> {
     for b in blocks.iter_mut() {
         let wordcraft_doc::Block::Para(p) = std::sync::Arc::make_mut(b) else { continue };
         let len = p.len();
-        resolve_runs(p, 0, len, true, accept)?;
-        if p.mark.fmt_change.is_some() || p.section.as_ref().is_some_and(|x| x.fmt_change.is_some()) {
+        resolve_runs(p, 0, len, true, accept, filter)?;
+        if filter.formatting && (p.mark.fmt_change.is_some() || p.section.as_ref().is_some_and(|x| x.fmt_change.is_some())) {
             fmt_revisions::resolve_char(&mut p.mark, accept);
             if let Some(sec) = p.section.as_deref_mut() {
                 fmt_revisions::resolve_section(sec, accept);
             }
         }
         // A mark can't be removed here (no neighbour to join), so it just stops being a revision.
-        p.mark.ins = None;
-        p.mark.del = None;
+        if filter.insertions_deletions {
+            p.mark.ins = None;
+            p.mark.del = None;
+        }
         p.touch();
     }
-    fmt_revisions::resolve_containers(blocks, accept, 0);
+    fmt_revisions::resolve_containers_filtered(blocks, accept, filter.insertions_deletions, filter.formatting, 0);
     Ok(())
 }
 
@@ -340,8 +407,15 @@ fn remap_after_middle_paragraph(s: &mut Session, story: StoryRef, path: &wordcra
     }
 }
 
-fn resolve_all(s: &mut Session, accept: bool) -> CmdResult {
-    let mut offsets = [&s.sel.anchor, &s.sel.focus].map(|end| resolved_offset(s, end, accept));
+fn resolve_all(s: &mut Session, accept: bool, filter: ChangeFilter) -> CmdResult {
+    if filter.is_empty() {
+        return sel_result(s);
+    }
+    let mut offsets = if filter.insertions_deletions {
+        [&s.sel.anchor, &s.sel.focus].map(|end| resolved_offset(s, end, accept))
+    } else {
+        [s.sel.anchor.off, s.sel.focus.off]
+    };
     s.sel.anchor.off = offsets[0];
     s.sel.focus.off = offsets[1];
     let stories: Vec<StoryRef> = std::iter::once(StoryRef::Body).chain(s.doc.parts.keys().map(|k| StoryRef::Part(*k))).collect();
@@ -351,9 +425,11 @@ fn resolve_all(s: &mut Session, accept: bool) -> CmdResult {
             // the paragraph with it (there is no follower for `resolve_para` to join). A paragraph
             // followed by a table is not the end: removing it could make two tables adjacent.
             let is_last = s.doc.block(st, &path.with_last(path.last().saturating_add(1))).is_none();
-            let trailing = is_last && s.doc.para(st, &path).is_some_and(|p| (p.mark.del.is_some() && accept) || (p.mark.ins.is_some() && !accept));
+            let trailing = filter.insertions_deletions
+                && is_last
+                && s.doc.para(st, &path).is_some_and(|p| (p.mark.del.is_some() && accept) || (p.mark.ins.is_some() && !accept));
             let len = s.doc.para(st, &path).map(|p| p.len()).unwrap_or(0);
-            let prefix_len = resolve_para(s, st, &path, (0, len), (true, true), accept)?;
+            let prefix_len = resolve_para(s, st, &path, (0, len), (true, true), accept, filter)?;
             if trailing && remove_trailing_para(s, st, &path)? {
                 // Selection ends in the removed paragraph go to the end of the one before it;
                 // clamping later would keep their offsets in that paragraph's text (#8500).
@@ -369,21 +445,23 @@ fn resolve_all(s: &mut Session, accept: bool) -> CmdResult {
         }
     }
     // Tables, rows, cells, sections and style definitions.
-    fmt_revisions::resolve_containers(&mut s.doc.body, accept, 0);
+    fmt_revisions::resolve_containers_filtered(&mut s.doc.body, accept, filter.insertions_deletions, filter.formatting, 0);
     for part in s.doc.parts.values_mut() {
-        fmt_revisions::resolve_containers(&mut part.blocks, accept, 0);
+        fmt_revisions::resolve_containers_filtered(&mut part.blocks, accept, filter.insertions_deletions, filter.formatting, 0);
     }
-    fmt_revisions::resolve_section(&mut s.doc.last_section, accept);
-    if s.doc.styles.styles.iter().any(|st| st.para_change.is_some() || st.chr_change.is_some()) {
-        for st in &mut std::sync::Arc::make_mut(&mut s.doc.styles).styles {
-            fmt_revisions::resolve_style(st, accept);
+    if filter.formatting {
+        fmt_revisions::resolve_section(&mut s.doc.last_section, accept);
+        if s.doc.styles.styles.iter().any(|st| st.para_change.is_some() || st.chr_change.is_some()) {
+            for st in &mut std::sync::Arc::make_mut(&mut s.doc.styles).styles {
+                fmt_revisions::resolve_style(st, accept);
+            }
         }
     }
     // The note separators are block lists of their own, not stories; they must not keep ids of
     // revisions that are about to be dropped.
     for sep in [&mut s.doc.footnote_separators, &mut s.doc.endnote_separators] {
         for blocks in [&mut sep.separator, &mut sep.continuation_separator, &mut sep.continuation_notice].into_iter().flatten() {
-            resolve_loose_blocks(blocks, accept)?;
+            resolve_loose_blocks(blocks, accept, filter)?;
         }
     }
     // Keep revision entries still referenced by surviving stories or metadata (e.g., Ruby or
@@ -974,9 +1052,11 @@ fn retain_referenced_revisions(doc: &mut wordcraft_doc::Document) {
     }
 }
 
-/// Accept or Reject All; with `stopTracking`, Track Changes is turned off as well.
+/// Accept or Reject All; with `shownOnly`, only markup types currently shown by Show Markup are
+/// resolved; with `stopTracking`, Track Changes is turned off as well.
 pub(super) fn resolve_all_then(s: &mut Session, v: &Value, accept: bool) -> CmdResult {
-    let out = resolve_all(s, accept)?;
+    let filter = if p::bool(v, "shownOnly") == Some(true) { ChangeFilter::from_markup(&s.prefs.markup) } else { ChangeFilter::ALL };
+    let out = resolve_all(s, accept, filter)?;
     if p::bool(v, "stopTracking") == Some(true) {
         s.doc.settings.track_changes = false;
     }
@@ -990,11 +1070,11 @@ pub(super) fn resolve_sel_then(s: &mut Session, v: &Value, accept: bool) -> CmdR
 
 /// The span of the tracked change around `off` in `p`: its run, joined across the comment anchors
 /// that split one revision's text into several runs.
-fn revision_span(p: &Paragraph, off: usize) -> Option<std::ops::Range<usize>> {
+fn revision_span(p: &Paragraph, off: usize, filter: ChangeFilter) -> Option<std::ops::Range<usize>> {
     let runs: Vec<_> = p.run_ranges().collect();
-    let i = runs.iter().position(|(r, c)| r.start <= off && off <= r.end && (c.ins.is_some() || c.del.is_some() || c.fmt_change.is_some()))?;
+    let i = runs.iter().position(|(r, c)| r.start <= off && off <= r.end && filter.matches_char(c))?;
     let (mut start, mut end) = (runs[i].0.start, runs[i].0.end);
-    let key = (runs[i].1.ins, runs[i].1.del);
+    let key = if filter.insertions_deletions { (runs[i].1.ins, runs[i].1.del) } else { (None, None) };
     if key == (None, None) {
         return Some(start..end);
     }
@@ -1027,11 +1107,16 @@ fn revision_span(p: &Paragraph, off: usize) -> Option<std::ops::Range<usize>> {
 }
 
 fn resolve_sel(s: &mut Session, accept: bool, next: bool) -> CmdResult {
+    let filter = ChangeFilter::from_markup(&s.prefs.markup);
+    if filter.is_empty() {
+        return sel_result(s);
+    }
     // The style change Next / Previous Change selected: that one alone. A caret put at the
     // document start any other way resolves no style change.
     let navigated = navigated_style(s);
     s.review_style = None;
-    if let Some(t) = navigated
+    if filter.formatting
+        && let Some(t) = navigated
         && resolve_style_change(s, &t, accept)
     {
         return if next { select_next_unresolved(s) } else { sel_result(s) };
@@ -1048,12 +1133,16 @@ fn resolve_sel(s: &mut Session, accept: bool, next: bool) -> CmdResult {
     let (a, b) = if a == b {
         // The change at the caret: the run around it, else the paragraph mark right after it,
         // else the paragraph's formatting, else the table cell's.
-        let found = s.doc.para_at(&a).and_then(|p| revision_span(p, a.off));
-        let para_fmt = s.doc.para_at(&a).is_some_and(|p| p.props.fmt_change.is_some() || p.props.num_change.is_some());
-        let mark_fmt = s.doc.para_at(&a).is_some_and(|p| a.off == p.len() && p.mark.fmt_change.is_some());
+        let found = s.doc.para_at(&a).and_then(|p| revision_span(p, a.off, filter));
+        let para_fmt = filter.formatting && s.doc.para_at(&a).is_some_and(|p| p.props.fmt_change.is_some() || p.props.num_change.is_some());
+        let mark_fmt = filter.formatting
+            && s.doc
+                .para_at(&a)
+                .is_some_and(|p| a.off == p.len() && (p.mark.fmt_change.is_some() || p.section.as_ref().is_some_and(|x| x.fmt_change.is_some())));
+        let mark_edit = filter.insertions_deletions && mark_change(s, a.story, &a.path).is_some_and(|m| m.a == a);
         match found {
             Some(r) => (Pos { off: r.start, ..a.clone() }, Pos { off: r.end, ..a }),
-            None if mark_fmt || mark_change(s, a.story, &a.path).is_some_and(|m| m.a == a) => {
+            None if mark_fmt || mark_edit => {
                 caret_mark = Some(a.path.clone());
                 (a.clone(), a)
             }
@@ -1062,7 +1151,7 @@ fn resolve_sel(s: &mut Session, accept: bool, next: bool) -> CmdResult {
                 (a.clone(), a)
             }
             None => {
-                if resolve_cell(s, a.story, &a.path, accept)? {
+                if resolve_cell(s, a.story, &a.path, accept, filter)? {
                     return if next { select_next_unresolved(s) } else { sel_result(s) };
                 }
                 return nav_change(s, 1);
@@ -1072,7 +1161,7 @@ fn resolve_sel(s: &mut Session, accept: bool, next: bool) -> CmdResult {
         (a, b)
     };
     // Moves with an end in the range: their other ends go with them.
-    let moves = crate::cmd::moves::names_in(s, &a, &b, caret_mark.as_ref());
+    let moves = if filter.insertions_deletions { crate::cmd::moves::names_in(s, &a, &b, caret_mark.as_ref()) } else { Default::default() };
     let paths = s.doc.paths_between(&a, &b);
     let cell_prefixes: std::collections::HashSet<Vec<u32>> =
         if ranged { paths.iter().filter(|p| p.cell().is_some()).map(|p| p.parent().to_vec()).collect() } else { std::collections::HashSet::new() };
@@ -1083,7 +1172,7 @@ fn resolve_sel(s: &mut Session, accept: bool, next: bool) -> CmdResult {
         // A paragraph's mark is in the selection when the selection goes on past it.
         let mark = *path != b.path || caret_mark.as_ref() == Some(path);
         let props = (ranged && (*path != b.path || to > from)) || caret_props.as_ref() == Some(path);
-        let _ = resolve_para(s, a.story, path, (from, to), (mark, props), accept)?;
+        let _ = resolve_para(s, a.story, path, (from, to), (mark, props), accept, filter)?;
         if ranged {
             let prev = idx.checked_sub(1).and_then(|i| paths.get(i));
             let slice = path.0.as_slice();
@@ -1093,14 +1182,18 @@ fn resolve_sel(s: &mut Session, accept: bool, next: bool) -> CmdResult {
                 if cell_prefixes.contains(prefix) && !prev.is_some_and(|p| p.0.starts_with(prefix)) {
                     let mut cell_para = prefix.to_vec();
                     cell_para.push(0);
-                    resolve_cell(s, a.story, &wordcraft_doc::Path(cell_para), accept)?;
+                    resolve_cell(s, a.story, &wordcraft_doc::Path(cell_para), accept, filter)?;
                 }
                 depth -= 3;
             }
         }
     }
-    crate::cmd::moves::resolve(s, &moves, accept)?;
-    resolve_styles_sel(s, whole_body, accept)?;
+    if filter.insertions_deletions {
+        crate::cmd::moves::resolve(s, &moves, accept)?;
+    }
+    if filter.formatting {
+        resolve_styles_sel(s, whole_body, accept)?;
+    }
     s.sel = Selection::caret(a);
     s.clamp_selection();
     if next { select_next_unresolved(s) } else { sel_result(s) }
@@ -1326,8 +1419,14 @@ pub fn has_deletions(doc: &wordcraft_doc::Document) -> bool {
     })
 }
 
+/// Tracked changes currently shown by the active Show Markup filter.
+fn shown_changes(s: &Session) -> Vec<Change> {
+    let filter = ChangeFilter::from_markup(&s.prefs.markup);
+    changes(s).into_iter().filter(|c| filter.matches_kind(c.kind)).collect()
+}
+
 pub(super) fn nav_change(s: &mut Session, dir: i32) -> CmdResult {
-    let list = changes(s);
+    let list = shown_changes(s);
     let caret = s.sel.ordered();
     // From a navigated style change, the one next to it in the list (they share their anchor).
     let at = navigated_style(s).and_then(|t| list.iter().position(|c| c.style.as_deref() == Some(t.style.as_str()) && c.rev == Some(t.rev)));
@@ -1343,11 +1442,11 @@ pub(super) fn nav_change(s: &mut Session, dir: i32) -> CmdResult {
     sel_result(s)
 }
 
-/// After a change at the caret is resolved: select the first change from the caret on, including
-/// one that starts and ends there (an empty paragraph's, a paragraph mark's or a table's
-/// formatting), else the first change in the document.
+/// After a change at the caret is resolved: select the first shown change from the caret on,
+/// including one that starts and ends there (an empty paragraph's, a paragraph mark's or a table's
+/// formatting), else the first shown change in the document.
 fn select_next_unresolved(s: &mut Session) -> CmdResult {
-    let list = changes(s);
+    let list = shown_changes(s);
     let caret = s.sel.ordered().0;
     if let Some(c) = list.iter().find(|c| c.a >= caret).or(list.first()) {
         select_change(s, c);
@@ -1355,8 +1454,35 @@ fn select_next_unresolved(s: &mut Session) -> CmdResult {
     sel_result(s)
 }
 
-pub(super) fn list_changes(s: &mut Session, _: &Value) -> CmdResult {
-    let list = changes(s);
+pub(super) fn list_changes(s: &mut Session, v: &Value) -> CmdResult {
+    let shown_only = p::bool(v, "shownOnly").unwrap_or(false);
+    let kinds: Option<Vec<&str>> = match v.get("kind") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(k)) => Some(vec![k.as_str()]),
+        Some(Value::Array(arr)) => {
+            let mut out = Vec::with_capacity(arr.len());
+            for item in arr {
+                let Some(k) = item.as_str() else {
+                    return Err(CmdError::Params("`kind` must be a change kind or array of kinds: insert|delete|format|moveFrom|moveTo".into()));
+                };
+                out.push(k);
+            }
+            Some(out)
+        }
+        Some(_) => return Err(CmdError::Params("`kind` must be a change kind or array of kinds: insert|delete|format|moveFrom|moveTo".into())),
+    };
+    if let Some(ks) = &kinds {
+        for k in ks {
+            if !matches!(*k, "insert" | "delete" | "format" | "moveFrom" | "moveTo") {
+                return Err(CmdError::Params(format!("unknown change kind {k:?}; use insert, delete, format, moveFrom or moveTo")));
+            }
+        }
+    }
+    let list = if shown_only { shown_changes(s) } else { changes(s) };
+    let list: Vec<_> = match &kinds {
+        Some(ks) => list.into_iter().filter(|c| ks.contains(&c.kind)).collect(),
+        None => list,
+    };
     Ok(Value::Array(
         list.iter()
             .map(|c| {

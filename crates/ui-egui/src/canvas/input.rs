@@ -298,8 +298,12 @@ impl CanvasTool for PageTextTool<'_> {
             let held = self.app.canvas.dragging || self.app.canvas.unit_drag.is_some();
             return if held { text() } else { Cursor::System(CursorIcon::Default) };
         };
-        // The selection bar keeps its arrow.
-        if self.app.session.sel.focus.story == StoryRef::Body && !pointer.mods.alt && self.layout.selection_bar_at(page, x, y).is_some() {
+        // The selection bar or a list number/bullet keeps its arrow.
+        let hover_story = pointer_story(&*self.app, &self.layout, page, x, y, self.app.session.sel.focus.story);
+        if !pointer.mods.alt
+            && ((self.app.session.sel.focus.story == StoryRef::Body && self.layout.selection_bar_at(page, x, y).is_some())
+                || self.layout.list_label_at(page, x, y, hover_story).is_some())
+        {
             return Cursor::System(CursorIcon::Default);
         }
         if self.app.session.painter.is_some() {
@@ -358,6 +362,16 @@ pub(crate) fn handle_secondary_selection(app: &mut WordApp, body: &PageBody<'_>,
     if crate::objects::select_at(app, layout, body, at) {
         app.canvas.context_issue = None;
         app.canvas.context_synonyms = None;
+        return;
+    }
+    let click_story = pointer_story(app, layout, page, x, y, app.session.sel.focus.story);
+    if let Some(hit) = layout.list_label_at(page, x, y, click_story) {
+        app.canvas.context_issue = None;
+        app.canvas.context_synonyms = None;
+        let at = wordcraft_doc::Pos { story: hit.story, path: hit.path, off: 0 };
+        let pj = serde_json::to_value(&at).unwrap_or_default();
+        let _ = app.run("select.listLabel", json!({"pos": pj, "num": hit.num, "level": hit.level}));
+        app.session.page_hint = page;
         return;
     }
     if !app.session.sel.is_collapsed() {
@@ -430,6 +444,23 @@ fn handle_primary_press(
     }
     if app.session.math.is_some() {
         let _ = app.run("equation.exit", json!({}));
+    }
+    // Clicking a list number or bullet selects every label at that list's level so Font
+    // formatting commands style the numbering without altering the item text.
+    if clicks == 1
+        && !mods.shift
+        && !mods.alt
+        && !mods.command
+        && let Some(hit) = layout.list_label_at(page, x, y, story)
+    {
+        app.canvas.column_drag = None;
+        app.canvas.dragging = false;
+        app.canvas.mini_dismissed = None;
+        let at = wordcraft_doc::Pos { story: hit.story, path: hit.path, off: 0 };
+        let pj = serde_json::to_value(&at).unwrap_or_default();
+        let _ = app.run("select.listLabel", json!({"pos": pj, "num": hit.num, "level": hit.level}));
+        app.session.page_hint = page;
+        return true;
     }
     // The selection bar (the left margin beside body text, #856): a click selects the line,
     // a double-click the paragraph, a triple-click or Ctrl/⌘+click the document; Shift+click

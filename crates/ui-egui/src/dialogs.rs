@@ -65,9 +65,10 @@ fn route(app: &mut WordApp, name: &str, params: &Value, parent: Option<DialogId>
         "phonetic" => phonetic::open(app, name, params, parent),
         "enclose" => enclose::open(app, name, params, parent),
         "defineBullet" => dialogs_bullet::open(app, name, params, parent),
+        "defineNumber" => dialogs_number::open(app, name, params, parent),
         "paragraph" | "asianTypography" => paragraph::open(app, name, params, parent),
         "tabs" | "borders" | "pageBorders" | "shading" => dialogs_para::open(app, name, params, parent),
-        "defineList" | "trackChangesOptions" => dialogs_lists::open(app, name, params, parent),
+        "defineList" | "setNumberingValue" | "trackChangesOptions" => dialogs_lists::open(app, name, params, parent),
         "dateTime" | "columns" | "symbol" | "specialCharacters" | "field" | "insertSmartArt" | "changeChartType" | "insertChart" | "chartData"
         | "dropCap" => dialogs_insert::open(app, name, params, parent),
         "pageSetup" => page_setup::open(app, name, params, parent),
@@ -111,6 +112,7 @@ pub mod dialogs_insert;
 pub mod dialogs_layout;
 pub mod dialogs_lists;
 pub mod dialogs_notes;
+pub mod dialogs_number;
 pub mod dialogs_para;
 pub mod dialogs_refs;
 pub mod dialogs_review;

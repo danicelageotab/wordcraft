@@ -186,7 +186,7 @@ pub(super) fn page_render_options(app: &WordApp, dim_body: bool) -> wordcraft_re
     opts.display.markup = app.session.view.markup.shows_revisions();
     opts.display.simple_markup = app.session.view.markup == wordcraft_layout::display::MarkupView::Simple;
     // Ink Replay draws the ink itself, stroke by stroke, over pages without it.
-    opts.display.hide_ink = app.session.view.hide_ink || app.session.view.draw.replay;
+    opts.display.hide_ink = app.session.view.hide_ink || app.session.view.draw.replay || !app.session.prefs.markup.ink;
     opts.display.revisions = app.session.prefs.markup.clone();
     opts.dark = dark_page(app);
     opts.dark_paper = wordcraft_render::DARK_PAPER;

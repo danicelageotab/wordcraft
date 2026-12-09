@@ -3,7 +3,7 @@
 //! (`list.define`, `review.trackingOptions`), so agents get the same result without the dialog.
 
 use craft::behavior::{EditEvents, Selection, SelectionChange, keyed};
-use craft::ui::choice::Checkbox;
+use craft::ui::choice::{Checkbox, Radio, RadioGroup};
 use craft::ui::contract::{Bind, CollectionEvent, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _};
 use craft::ui::dialog::DialogId;
 use craft::ui::display::{Picture, PictureSize, Text};
@@ -57,11 +57,12 @@ const ALIGNS: [&str; 3] = ["left", "center", "right"];
 /// The range of a level's positions, points.
 const POSITION_RANGE: std::ops::RangeInclusive<f64> = -720.0..=1584.0;
 
-/// Opens Define New Multilevel List (`defineList`) or Track Changes Options (`trackChangesOptions`). `None` for
-/// another name.
+/// Opens Define New Multilevel List (`defineList`), Set Numbering Value (`setNumberingValue`),
+/// or Track Changes Options (`trackChangesOptions`). `None` for another name or when unavailable.
 pub(crate) fn open(app: &mut WordApp, name: &str, _params: &Value, parent: Option<DialogId>) -> Option<DialogId> {
     match name {
         "defineList" => Some(open_form(app, parent, ListForm::read(app))),
+        "setNumberingValue" => SetNumberingValueForm::read(app).map(|f| open_form(app, parent, f)),
         "trackChangesOptions" => Some(open_form(app, parent, TrackForm::read(app))),
         _ => None,
     }
@@ -703,6 +704,82 @@ impl WordForm for TrackForm {
     }
 }
 
+/// Set Numbering Value (`para.setNumberingValue` / `para.continueNumbering`).
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
+struct SetNumberingValueForm {
+    continue_prev: bool,
+    can_continue: bool,
+    advance: bool,
+    value: u32,
+    next_previous_value: Option<u32>,
+}
+
+impl SetNumberingValueForm {
+    fn read(app: &WordApp) -> Option<Self> {
+        let info = wordcraft_engine::cmd::para::caret_list_number_info(&app.session)?;
+        let continue_prev = info.can_continue && (!info.in_numbered_list || info.current_value <= 1);
+        let value = if continue_prev { info.next_previous_value.unwrap_or(info.current_value).max(1) } else { info.current_value.max(1) };
+        Some(Self { continue_prev, can_continue: info.can_continue, advance: false, value, next_previous_value: info.next_previous_value })
+    }
+}
+
+impl WordForm for SetNumberingValueForm {
+    fn key(&self) -> &'static str {
+        "setNumberingValue"
+    }
+
+    fn title(&self) -> Label {
+        word(tl!("Set Numbering Value"))
+    }
+
+    fn body(&mut self, ui: &mut Ui, _cx: &mut FormCx<'_, '_>, _asks: &mut Vec<Asks>) -> bool {
+        let mut mode = if self.continue_prev { "continue" } else { "start" }.to_string();
+        let group = word(tl!("Numbering value"));
+        RadioGroup::new(group, Bind::bound(&mut mode)).show(ui, |ui, _| {
+            Radio::new("start".to_string()).label(word(tl!("Start new list"))).show(ui);
+            Radio::new("continue".to_string()).label(word(tl!("Continue from previous list"))).enabled(self.can_continue).show(ui);
+        });
+        let now_continue = mode == "continue" && self.can_continue;
+        self.continue_prev = now_continue;
+        toggle(ui, word(tl!("Advance value (skip numbers)")), &mut self.advance, self.continue_prev);
+        if self.continue_prev
+            && !self.advance
+            && let Some(next) = self.next_previous_value
+        {
+            self.value = next.max(1);
+        }
+        let editable = !self.continue_prev || self.advance;
+        let label = word(tl!("Set value to:"));
+        let events = Field::new(label.clone())
+            .id_salt("set-numbering-value")
+            .show(ui, |ui, _| {
+                NumberField::new(label.clone(), Bind::given(Some(f64::from(self.value))))
+                    .range(1.0..=100_000.0)
+                    .step(1.0)
+                    .enabled(editable)
+                    .show(ui)
+                    .edit
+                    .events
+            })
+            .inner
+            .unwrap_or_default();
+        if let Some(v) = edited(&events) {
+            self.value = v.round().clamp(1.0, 100_000.0) as u32;
+        }
+        true
+    }
+
+    fn commands(&self) -> Vec<(String, Value)> {
+        if self.continue_prev && !self.advance {
+            vec![("para.continueNumbering".to_string(), json!({}))]
+        } else if self.continue_prev {
+            vec![("para.setNumberingValue".to_string(), json!({"continue": true, "value": self.value}))]
+        } else {
+            vec![("para.setNumberingValue".to_string(), json!({"value": self.value}))]
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -979,5 +1056,39 @@ mod tests {
             let c = wordcraft_layout::display::revision_color(k);
             assert!(fills.contains(&egui::Color32::from_rgb(c.0, c.1, c.2)), "author {k}'s colour is in the swatch: {fills:?}");
         }
+    }
+
+    #[test]
+    fn set_numbering_value_dialog_continues_or_sets_value() {
+        let mut h = harness(app());
+        h.state_mut().run("para.numbering", json!({})).unwrap();
+        h.state_mut().run("text.insert", json!({"text": "Claim one"})).unwrap();
+        h.state_mut().run("text.newParagraph", json!({})).unwrap();
+        h.state_mut().run("text.newParagraph", json!({})).unwrap();
+        h.state_mut().run("text.insert", json!({"text": "Intervening"})).unwrap();
+        h.state_mut().run("text.newParagraph", json!({})).unwrap();
+        h.state_mut().run("text.insert", json!({"text": "Claim two"})).unwrap();
+        // Calling para.setNumberingValue with no settings opens the dialog, defaulting to Continue.
+        assert_eq!(h.state_mut().run("para.setNumberingValue", json!({})).unwrap(), json!({"pending": "setNumberingValue"}));
+        let id = opened(h.state(), "setNumberingValue");
+        h.run_steps(2);
+        confirm(&mut h, id);
+        let num0 = h.state().session.doc.para_at(&wordcraft_doc::Pos::body(0, 0)).and_then(|p| p.props.numbering).map(|n| n.num);
+        let num2 = h.state().session.doc.para_at(&wordcraft_doc::Pos::body(2, 0)).and_then(|p| p.props.numbering).map(|n| n.num);
+        assert!(num0.is_some());
+        assert_eq!(num0, num2, "confirming Continue from previous list joins the previous list");
+        // Reopening on the now-continued item allows setting an explicit value (e.g., 10).
+        assert_eq!(h.state_mut().run("para.setNumberingValue", json!({})).unwrap(), json!({"pending": "setNumberingValue"}));
+        let id = opened(h.state(), "setNumberingValue");
+        h.run_steps(2);
+        {
+            let form = h.state_mut().dialog_host.get_mut_by_id::<FormHost<super::SetNumberingValueForm>>(id).expect("form is hosted").form_mut();
+            assert!(!form.continue_prev);
+            assert_eq!(form.value, 2);
+            form.value = 10;
+        }
+        confirm(&mut h, id);
+        let info = wordcraft_engine::cmd::para::caret_list_number_info(&h.state().session).unwrap();
+        assert_eq!(info.current_value, 10, "confirming explicit value updates the list number");
     }
 }

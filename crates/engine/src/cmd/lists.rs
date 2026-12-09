@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 use wordcraft_doc::StoryRef;
 use wordcraft_doc::numbering::{Level, LevelSuffix, ListKind, levels_for};
-use wordcraft_doc::props::{Align, NumRef, Rgb, TextColor};
+use wordcraft_doc::props::{Align, NumRef, Rgb, TextColor, Underline};
 use wordcraft_doc::section::NumFormat;
 
 use super::sel_result;
@@ -148,9 +148,26 @@ pub fn level_from(mut l: Level, i: usize, v: &Value) -> Level {
     }
     if let Some(b) = p::bool(v, "bold") {
         l.chr.bold = Some(b);
+        l.chr.bold_cs = Some(b);
     }
     if let Some(b) = p::bool(v, "italic") {
         l.chr.italic = Some(b);
+        l.chr.italic_cs = Some(b);
+    }
+    if let Some(sz) = v.get("size").and_then(Value::as_f64).filter(|pt| (1.0..=1638.0).contains(pt)) {
+        let sz = sz as f32;
+        l.chr.size = Some(sz);
+        l.chr.size_cs = Some(sz);
+    }
+    if let Some(u) = v.get("underline") {
+        if let Some(b) = u.as_bool() {
+            l.chr.underline = Some(if b { Underline::Single } else { Underline::None });
+        } else if let Some(s) = u.as_str() {
+            l.chr.underline = Some(Underline::from_ooxml(s));
+        }
+    }
+    if let Some(b) = p::bool(v, "strike") {
+        l.chr.strike = Some(b);
     }
     match v.get("color") {
         Some(Value::Null) => l.chr.color = None,
@@ -276,6 +293,228 @@ pub fn define_bullet(s: &mut Session, v: &Value) -> CmdResult {
             pp.style = Some("ListParagraph".into());
         }
     })
+}
+
+/// Define New Number Format (`para.defineNumber`): configure the number style, template text,
+/// start value, font formatting (`font`, `size`, `bold`, `italic`, `underline`, `strike`, `color`),
+/// and alignment. Pass `null` for a font property to reset its override back to inherited. When
+/// every selected paragraph is already in the same list, updates that list's active/focus level in
+/// place so the list stays contiguous without altering other levels; otherwise creates a new
+/// numbered list for the selection (preserving each paragraph's level).
+pub fn define_number(s: &mut Session, v: &Value) -> CmdResult {
+    let format = match v.get("format") {
+        None => None,
+        Some(f) => {
+            let f = f.as_str().ok_or_else(|| CmdError::Params("format must be a string".into()))?;
+            Some(NumFormat::from_ooxml(f))
+        }
+    };
+    let text = match v.get("text") {
+        None => None,
+        Some(t) => {
+            let t = t.as_str().ok_or_else(|| CmdError::Params("text must be a string".into()))?;
+            Some(t.chars().take(64).collect::<String>())
+        }
+    };
+    let start = match v.get("start") {
+        None => None,
+        Some(n) => match n.as_u64() {
+            Some(k) if k <= 100_000 => Some(k as u32),
+            _ => return Err(CmdError::Params("start must be 0 to 100000".into())),
+        },
+    };
+    let font = match v.get("font") {
+        None => None,
+        Some(Value::Null) => Some(None),
+        Some(f) => {
+            let f = f.as_str().map(str::trim).ok_or_else(|| CmdError::Params("font must be a family name".into()))?;
+            if f.len() > 128 {
+                return Err(CmdError::Params("font name too long".into()));
+            }
+            Some((!f.is_empty()).then(|| f.to_string()))
+        }
+    };
+    let size = match v.get("size") {
+        None => None,
+        Some(Value::Null) => Some(None),
+        Some(n) => match n.as_f64() {
+            Some(pt) if (1.0..=1638.0).contains(&pt) => Some(Some(pt as f32)),
+            _ => return Err(CmdError::Params("size must be 1 to 1638 points".into())),
+        },
+    };
+    let flag = |k: &str| -> Result<Option<Option<bool>>, CmdError> {
+        match v.get(k) {
+            None => Ok(None),
+            Some(Value::Null) => Ok(Some(None)),
+            Some(b) => b.as_bool().map(|x| Some(Some(x))).ok_or_else(|| CmdError::Params(format!("{k} must be true, false or null"))),
+        }
+    };
+    let (bold, italic, strike) = (flag("bold")?, flag("italic")?, flag("strike")?);
+    let underline = match v.get("underline") {
+        None => None,
+        Some(Value::Null) => Some(None),
+        Some(Value::Bool(b)) => Some(Some(if *b { Underline::Single } else { Underline::None })),
+        Some(Value::String(u)) => Some(Some(Underline::from_ooxml(u))),
+        Some(_) => return Err(CmdError::Params("underline must be a boolean, style name or null".into())),
+    };
+    let color = match v.get("color") {
+        None => None,
+        Some(Value::Null) => Some(None),
+        Some(c) => {
+            let c = c.as_str().ok_or_else(|| CmdError::Params("color must be RRGGBB, auto or null".into()))?;
+            Some(Some(TextColor::parse(c).ok_or_else(|| CmdError::Params("color must be RRGGBB, auto or null".into()))?))
+        }
+    };
+    let align = match p::str(v, "align") {
+        None if v.get("align").is_none() => None,
+        Some("left") => Some(Align::Left),
+        Some("center") => Some(Align::Center),
+        Some("right") => Some(Align::Right),
+        _ => return Err(CmdError::Params("align must be left, center or right".into())),
+    };
+    let apply_level = |lv: &mut Level, set_start: bool| {
+        if let Some(fmt) = format {
+            lv.format = fmt;
+        }
+        if let Some(t) = &text {
+            lv.text = t.clone();
+        }
+        if set_start {
+            lv.start = start.unwrap_or(1);
+        } else if let Some(st) = start {
+            lv.start = st;
+        }
+        if let Some(f) = &font {
+            lv.chr.font = f.clone();
+            lv.chr.font_cs = f.clone();
+        }
+        if let Some(sz) = size {
+            lv.chr.size = sz;
+            lv.chr.size_cs = sz;
+        }
+        if let Some(b) = bold {
+            lv.chr.bold = b;
+            lv.chr.bold_cs = b;
+        }
+        if let Some(i) = italic {
+            lv.chr.italic = i;
+            lv.chr.italic_cs = i;
+        }
+        if let Some(u) = underline {
+            lv.chr.underline = u;
+        }
+        if let Some(st) = strike {
+            lv.chr.strike = st;
+        }
+        if let Some(c) = color {
+            lv.chr.color = c;
+        }
+        if let Some(a) = align {
+            lv.align = a;
+        }
+    };
+    let styles = s.doc.styles.clone();
+    let story = s.sel.focus.story;
+    let paths = super::selected_paths(s);
+    let refs: Vec<Option<NumRef>> =
+        paths.iter().filter_map(|p| s.doc.para(story, p)).map(|x| styles.resolve_para(&x.props).numbering.filter(|n| n.num != 0)).collect();
+    let shared_num = refs
+        .first()
+        .and_then(|r| *r)
+        .map(|n| n.num)
+        .filter(|&num| refs.iter().all(|r| r.is_some_and(|x| x.num == num)) && s.doc.numbering.num(num).is_some());
+    let used: std::collections::BTreeSet<u8> = refs.iter().map(|r| r.map_or(0, |n| n.level)).collect();
+    let focus_ref = s
+        .list_label_selection()
+        .map(|ll| NumRef { num: ll.num, level: ll.level })
+        .or_else(|| s.doc.para_at(&s.sel.focus).and_then(|p| styles.resolve_para(&p.props).numbering).filter(|n| n.num != 0));
+    if let Some(num) = shared_num {
+        let target_level = focus_ref.filter(|n| n.num == num).map(|n| n.level).or_else(|| used.iter().next().copied()).unwrap_or(0);
+        mutate_level(s, num, target_level, &|lv| apply_level(lv, false))?;
+        if let Some(st) = start
+            && let Some(n) = Arc::make_mut(&mut s.doc.numbering).nums.iter_mut().find(|n| n.id == num)
+            && let Some((_, cur)) = n.start_overrides.iter_mut().find(|(lvl, _)| *lvl == target_level)
+        {
+            *cur = st;
+        }
+        return sel_result(s);
+    }
+    let mut levels = levels_for(ListKind::Numbered);
+    let target_level = focus_ref.map(|n| n.level).filter(|l| used.contains(l)).or_else(|| used.iter().next().copied()).unwrap_or(0);
+    if let Some(lv) = levels.get_mut(usize::from(target_level)) {
+        apply_level(lv, true);
+    }
+    let num = Arc::make_mut(&mut s.doc.numbering).try_add_levels(None, levels)?;
+    let level_of = |pp: &wordcraft_doc::props::ParaProps| styles.resolve_para(pp).numbering.filter(|n| n.num != 0).map_or(0, |n| n.level);
+    super::para::fmt(s, &|pp| {
+        let level = level_of(pp);
+        pp.numbering = Some(NumRef { num, level });
+        pp.indent_left = None;
+        pp.indent_first = None;
+        pp.indent_left_chars = None;
+        pp.indent_first_chars = None;
+        if pp.style.is_none() || pp.style.as_deref() == Some("Normal") {
+            pp.style = Some("ListParagraph".into());
+        }
+    })
+}
+
+/// Select a list's numbering at one level (`select.listLabel`), as clicking a list number or
+/// bullet does in Word: Font formatting commands then style that level's numbering without
+/// altering the item text. Pass `{"clear": true}` to drop the selection.
+pub fn select_list_label(s: &mut Session, v: &Value) -> CmdResult {
+    if p::bool(v, "clear") == Some(true) {
+        s.list_label = None;
+        return Ok(json!({"selected": Value::Null}));
+    }
+    let at = v.get("pos").and_then(super::parse_pos).map(|pos| s.doc.clamp(&pos)).unwrap_or_else(|| s.sel.focus.clone());
+    let para_nr = s.doc.para_at(&at).and_then(|p| s.doc.styles.resolve_para(&p.props).numbering).filter(|n| n.num != 0);
+    let num = p::u64(v, "num")
+        .map(|n| n.min(u32::MAX as u64) as u32)
+        .or_else(|| para_nr.map(|n| n.num))
+        .ok_or_else(|| CmdError::Failed("not in a list".into()))?;
+    let level = p::u64(v, "level").map(|l| l.min(u8::MAX as u64) as u8).or_else(|| para_nr.map(|n| n.level)).unwrap_or(0);
+    if s.doc.numbering.level(num, level).is_none() {
+        return Err(CmdError::Params("no such list level".into()));
+    }
+    if para_nr != Some(NumRef { num, level }) {
+        return Err(CmdError::Failed("paragraph is not at that list level".into()));
+    }
+    s.sel = crate::Selection::caret(at.clone());
+    s.column = None;
+    s.list_label = Some(crate::ListLabelSelection { sel: s.sel.clone(), num, level });
+    Ok(json!({
+        "selected": {"story": at.story, "num": num, "level": level},
+        "pos": super::pos_json(&at),
+    }))
+}
+
+/// Mutate one level of list `num` cleanly: edits `num`'s level override if one exists, edits
+/// the abstract level directly when `num` is the sole user of its abstract definition, or
+/// introduces a per-list level override when the abstract definition is shared with other lists.
+pub(crate) fn mutate_level(s: &mut Session, num: u32, level: u8, f: &dyn Fn(&mut Level)) -> Result<(), CmdError> {
+    let aid = s.doc.numbering.num(num).map(|n| n.abstract_id).ok_or_else(|| CmdError::Failed("no such list".into()))?;
+    let has_override = s.doc.numbering.num(num).is_some_and(|n| n.level_overrides.iter().any(|(l, _)| *l == level));
+    let shared = s.doc.numbering.nums.iter().filter(|n| n.abstract_id == aid).count() > 1;
+    if has_override {
+        if let Some(n) = Arc::make_mut(&mut s.doc.numbering).nums.iter_mut().find(|n| n.id == num)
+            && let Some((_, lv)) = n.level_overrides.iter_mut().find(|(l, _)| *l == level)
+        {
+            f(lv);
+        }
+    } else if !shared {
+        if let Some(a) = Arc::make_mut(&mut s.doc.numbering).abstracts.iter_mut().find(|a| a.id == aid)
+            && let Some(lv) = a.levels.get_mut(usize::from(level))
+        {
+            f(lv);
+        }
+    } else if let Some(mut lv) = s.doc.numbering.level(num, level).cloned() {
+        f(&mut lv);
+        if let Some(n) = Arc::make_mut(&mut s.doc.numbering).nums.iter_mut().find(|n| n.id == num) {
+            n.level_overrides.push((level, lv));
+        }
+    }
+    touch_lists(s, &[num])
 }
 
 fn get(s: &mut Session, v: &Value) -> CmdResult {
@@ -449,9 +688,10 @@ fn preset(s: &mut Session, v: &Value) -> CmdResult {
     Ok(r)
 }
 
-/// Lay out again every paragraph in one of `nums`.
-fn touch_lists(s: &mut Session, nums: &[u32]) -> Result<(), CmdError> {
-    touch_where(s, &|p| p.props.numbering.is_some_and(|n| nums.contains(&n.num)))
+/// Lay out again every paragraph in one of `nums` (directly or through its style).
+pub(crate) fn touch_lists(s: &mut Session, nums: &[u32]) -> Result<(), CmdError> {
+    let styles = s.doc.styles.clone();
+    touch_where(s, &|p| styles.resolve_para(&p.props).numbering.is_some_and(|n| nums.contains(&n.num)))
 }
 
 /// Lay out again every paragraph in one of `styles`.
@@ -478,6 +718,7 @@ mod tests {
     use wordcraft_doc::Document;
     use wordcraft_layout::Placed;
 
+    use super::{Align, NumFormat, TextColor, Underline};
     use crate::Session;
 
     fn labels(s: &mut Session) -> Vec<String> {
@@ -738,5 +979,237 @@ mod tests {
         for n in 1..=9 {
             assert_eq!(s.doc.styles.get(&format!("Heading{n}")).and_then(|st| st.para.numbering), None, "Heading{n}");
         }
+    }
+
+    /// GEOAPP-1996: selecting a list label lets Font commands format the numbering without
+    /// altering item text, stays active across consecutive formatting commands, supports Undo,
+    /// isolates restarted lists sharing an abstract definition, and round-trips through DOCX.
+    #[test]
+    fn selecting_list_label_formats_numbers_without_touching_item_text_and_round_trips() {
+        let mut s = Session::new(Document::from_text("First\nSecond"));
+        s.run("select.all", &json!({})).unwrap();
+        s.run("para.numbering", &json!({})).unwrap();
+        let num = s.doc.para_at(&wordcraft_doc::Pos::body(0, 0)).unwrap().props.numbering.unwrap().num;
+
+        // Select the list label on item 1.
+        let sel = s.run("select.listLabel", &json!({"pos": wordcraft_doc::Pos::body(0, 0)})).unwrap();
+        assert_eq!(sel["selected"]["num"], json!(num));
+        assert_eq!(sel["selected"]["level"], json!(0));
+        assert!(s.list_label_selection().is_some());
+        let st0 = s.run("format.state", &json!({})).unwrap();
+        assert_eq!(st0["bold"], json!(false));
+
+        // Bold, italic, underline, color, size, growFont, highlight all apply to the label only.
+        s.run("format.bold", &json!({})).unwrap();
+        assert!(s.list_label_selection().is_some(), "selection stays active after format.bold");
+        assert_eq!(s.run("format.state", &json!({})).unwrap()["bold"], json!(true));
+        s.run("format.italic", &json!({})).unwrap();
+        s.run("format.underline", &json!({})).unwrap();
+        s.run("format.color", &json!({"color": "C00000"})).unwrap();
+        s.run("format.size", &json!({"size": 14})).unwrap();
+        s.run("format.growFont", &json!({})).unwrap();
+        s.run("format.highlight", &json!({"color": "yellow"})).unwrap();
+
+        let lv = s.doc.numbering.level(num, 0).unwrap();
+        assert_eq!(lv.chr.bold, Some(true));
+        assert_eq!(lv.chr.italic, Some(true));
+        assert_eq!(lv.chr.underline, Some(Underline::Single));
+        assert_eq!(lv.chr.color, TextColor::parse("C00000"));
+        assert_eq!(lv.chr.size, Some(16.0));
+        assert_eq!(lv.chr.highlight, Some(wordcraft_doc::props::Highlight::Yellow));
+
+        // Item text itself remains unformatted.
+        for i in [0usize, 1] {
+            let p = s.doc.para_at(&wordcraft_doc::Pos::body(i, 0)).unwrap();
+            assert_eq!(p.props_of_char(0).bold, None, "item {i} text stays unbolded");
+            assert_eq!(p.props_of_char(0).color, None, "item {i} text keeps default color");
+        }
+
+        // DOCX round-trip preserves the formatted numbering.
+        let back = wordcraft_docx::read(&wordcraft_docx::write(&s.doc).unwrap()).unwrap();
+        let back_num = back.para_at(&wordcraft_doc::Pos::body(0, 0)).unwrap().props.numbering.unwrap().num;
+        let blv = back.numbering.level(back_num, 0).unwrap();
+        assert_eq!(blv.chr.bold, Some(true));
+        assert_eq!(blv.chr.italic, Some(true));
+        assert_eq!(blv.chr.underline, Some(Underline::Single));
+        assert_eq!(blv.chr.color, TextColor::parse("C00000"));
+        assert_eq!(blv.chr.size, Some(16.0));
+
+        // Clear formatting clears only the numbering's character formatting, keeping the list.
+        s.run("format.clear", &json!({})).unwrap();
+        assert_eq!(s.doc.numbering.level(num, 0).unwrap().chr.bold, None);
+        assert_eq!(s.doc.para_at(&wordcraft_doc::Pos::body(0, 0)).unwrap().props.numbering.map(|n| n.num), Some(num));
+
+        // Undo restores the formatted numbering and list-label selection.
+        s.run("edit.undo", &json!({})).unwrap();
+        assert_eq!(s.doc.numbering.level(num, 0).unwrap().chr.bold, Some(true));
+        assert!(s.list_label_selection().is_some());
+
+        // Restarting item 2 shares the abstract definition; formatting item 2's label isolates it.
+        s.run("caret.set", &json!({"pos": wordcraft_doc::Pos::body(1, 0)})).unwrap();
+        assert!(s.list_label_selection().is_none(), "caret.set clears list-label selection");
+        s.run("para.restartNumbering", &json!({})).unwrap();
+        let num2 = s.doc.para_at(&wordcraft_doc::Pos::body(1, 0)).unwrap().props.numbering.unwrap().num;
+        assert_ne!(num, num2);
+        s.run("select.listLabel", &json!({"pos": wordcraft_doc::Pos::body(1, 0)})).unwrap();
+        s.run("format.bold", &json!({"value": false})).unwrap();
+        assert_eq!(s.doc.numbering.level(num, 0).unwrap().chr.bold, Some(true), "first list stays bold");
+        assert_eq!(s.doc.numbering.level(num2, 0).unwrap().chr.bold, Some(false), "restarted list is unbolded");
+
+        // Escape (select.collapse) clears list-label selection.
+        s.run("select.collapse", &json!({})).unwrap();
+        assert!(s.list_label_selection().is_none());
+    }
+
+    /// GEOAPP-1996: `para.defineNumber` supports font formatting, updates a contiguous list in
+    /// place, validates bad parameters, and round-trips through DOCX.
+    #[test]
+    fn define_number_formats_existing_list_in_place_and_round_trips() {
+        let mut s = Session::new(Document::from_text("First\nSecond"));
+        s.run("select.all", &json!({})).unwrap();
+        s.run("para.numbering", &json!({})).unwrap();
+        let num = s.doc.para_at(&wordcraft_doc::Pos::body(0, 0)).unwrap().props.numbering.unwrap().num;
+        s.run("caret.set", &json!({"pos": wordcraft_doc::Pos::body(0, 0)})).unwrap();
+
+        s.run(
+            "para.defineNumber",
+            &json!({
+                "format": "upperRoman",
+                "text": "%1)",
+                "font": "Georgia",
+                "size": 14,
+                "bold": true,
+                "italic": true,
+                "underline": true,
+                "strike": true,
+                "color": "0000FF",
+                "align": "right",
+            }),
+        )
+        .unwrap();
+        assert_eq!(labels(&mut s), ["I)", "II)"]);
+        assert_eq!(s.doc.para_at(&wordcraft_doc::Pos::body(0, 0)).unwrap().props.numbering.unwrap().num, num);
+        assert_eq!(s.doc.para_at(&wordcraft_doc::Pos::body(1, 0)).unwrap().props.numbering.unwrap().num, num);
+
+        let back = wordcraft_docx::read(&wordcraft_docx::write(&s.doc).unwrap()).unwrap();
+        let bn = back.para_at(&wordcraft_doc::Pos::body(0, 0)).unwrap().props.numbering.unwrap();
+        let blv = back.numbering.level(bn.num, 0).unwrap();
+        assert_eq!(blv.format, NumFormat::UpperRoman);
+        assert_eq!(blv.text, "%1)");
+        assert_eq!(blv.align, Align::Right);
+        assert_eq!(blv.chr.font.as_deref(), Some("Georgia"));
+        assert_eq!(blv.chr.size, Some(14.0));
+        assert_eq!(blv.chr.bold, Some(true));
+        assert_eq!(blv.chr.italic, Some(true));
+        assert_eq!(blv.chr.underline, Some(Underline::Single));
+        assert_eq!(blv.chr.strike, Some(true));
+        assert_eq!(blv.chr.color, TextColor::parse("0000FF"));
+
+        // Partial in-place updates omit format/text and preserve the existing numbering style.
+        s.run("para.defineNumber", &json!({"color": "008000"})).unwrap();
+        assert_eq!(labels(&mut s), ["I)", "II)"]);
+        let lv_after = s.doc.numbering.level(num, 0).unwrap();
+        assert_eq!(lv_after.format, NumFormat::UpperRoman);
+        assert_eq!(lv_after.text, "%1)");
+        assert_eq!(lv_after.chr.color, TextColor::parse("008000"));
+
+        // Invalid params fail cleanly without modifying the document.
+        let before = s.doc.clone();
+        for junk in [json!({"size": 0}), json!({"size": "big"}), json!({"bold": "yes"}), json!({"color": "notacolor"}), json!({"align": "middle"})] {
+            assert!(s.run("para.defineNumber", &junk).is_err(), "{junk}");
+        }
+        assert_eq!(s.doc, before);
+    }
+
+    /// GEOAPP-1996 (R1 M2): `para.defineNumber` accepts `null` to reset font overrides back to
+    /// inherited (`None`) and preserves non-Single underline styles across partial updates.
+    #[test]
+    fn define_number_resets_overrides_with_null_and_preserves_underline_variant() {
+        let mut s = Session::new(Document::from_text("One\nTwo"));
+        s.run("select.all", &json!({})).unwrap();
+        s.run("para.numbering", &json!({})).unwrap();
+        let num = s.doc.para_at(&wordcraft_doc::Pos::body(0, 0)).unwrap().props.numbering.unwrap().num;
+        s.run("caret.set", &json!({"pos": wordcraft_doc::Pos::body(0, 0)})).unwrap();
+
+        s.run(
+            "para.defineNumber",
+            &json!({
+                "bold": true,
+                "italic": true,
+                "underline": "double",
+                "strike": true,
+                "color": "C00000",
+                "size": 14,
+                "font": "Georgia",
+            }),
+        )
+        .unwrap();
+        let lv = s.doc.numbering.level(num, 0).unwrap();
+        assert_eq!(lv.chr.underline, Some(Underline::Double));
+
+        // Changing only alignment preserves Underline::Double and every other font override.
+        s.run("para.defineNumber", &json!({"align": "right"})).unwrap();
+        let lv = s.doc.numbering.level(num, 0).unwrap();
+        assert_eq!(lv.align, Align::Right);
+        assert_eq!(lv.chr.underline, Some(Underline::Double));
+        assert_eq!(lv.chr.bold, Some(true));
+
+        // Explicit nulls reset overrides back to inherited (`None`).
+        s.run(
+            "para.defineNumber",
+            &json!({
+                "font": null,
+                "size": null,
+                "bold": null,
+                "italic": null,
+                "underline": null,
+                "strike": null,
+                "color": null,
+            }),
+        )
+        .unwrap();
+        let lv = s.doc.numbering.level(num, 0).unwrap();
+        assert_eq!(lv.chr.font, None);
+        assert_eq!(lv.chr.font_cs, None);
+        assert_eq!(lv.chr.size, None);
+        assert_eq!(lv.chr.size_cs, None);
+        assert_eq!(lv.chr.bold, None);
+        assert_eq!(lv.chr.bold_cs, None);
+        assert_eq!(lv.chr.italic, None);
+        assert_eq!(lv.chr.italic_cs, None);
+        assert_eq!(lv.chr.underline, None);
+        assert_eq!(lv.chr.strike, None);
+        assert_eq!(lv.chr.color, None);
+    }
+
+    /// GEOAPP-1996 (R1 M3): on a multi-level selection within the same list, `para.defineNumber`
+    /// updates only the focus level and does not overwrite other levels' templates or formatting.
+    #[test]
+    fn define_number_on_multilevel_selection_updates_only_focus_level() {
+        let mut s = Session::new(Document::from_text("Top\nSub"));
+        s.run("select.all", &json!({})).unwrap();
+        s.run("para.numbering", &json!({})).unwrap();
+        // Demote second paragraph to level 1.
+        s.run("caret.set", &json!({"pos": wordcraft_doc::Pos::body(1, 0)})).unwrap();
+        s.run("para.indent", &json!({})).unwrap();
+        let n0 = s.doc.para_at(&wordcraft_doc::Pos::body(0, 0)).unwrap().props.numbering.unwrap();
+        let n1 = s.doc.para_at(&wordcraft_doc::Pos::body(1, 0)).unwrap().props.numbering.unwrap();
+        assert_eq!(n0.num, n1.num);
+        assert_eq!((n0.level, n1.level), (0, 1));
+        let lv0_before = s.doc.numbering.level(n0.num, 0).unwrap().clone();
+
+        // Select across both paragraphs with focus on level 1.
+        s.sel = crate::Selection { anchor: wordcraft_doc::Pos::body(0, 0), focus: wordcraft_doc::Pos::body(1, 3) };
+        s.run("para.defineNumber", &json!({"format": "lowerRoman", "text": "%2)", "bold": true})).unwrap();
+
+        let lv0 = s.doc.numbering.level(n0.num, 0).unwrap();
+        let lv1 = s.doc.numbering.level(n0.num, 1).unwrap();
+        assert_eq!(lv0.format, lv0_before.format, "level 0 format must not be overwritten");
+        assert_eq!(lv0.text, lv0_before.text, "level 0 template must not be overwritten with %2)");
+        assert_eq!(lv0.chr.bold, None, "level 0 font formatting stays inherited");
+        assert_eq!(lv1.format, NumFormat::LowerRoman);
+        assert_eq!(lv1.text, "%2)");
+        assert_eq!(lv1.chr.bold, Some(true));
+        assert_eq!(labels(&mut s), ["1.", "i)"]);
     }
 }

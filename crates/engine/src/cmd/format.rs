@@ -11,7 +11,7 @@ use wordcraft_doc::{Document, InlineObject, PartKind, Pos, RevisionKind, StoryRe
 
 use super::sel_result;
 use super::tools::{is_turkic, lower_char, upper_char};
-use crate::doc_state::{ColumnBlock, Selection};
+use crate::doc_state::{ColumnBlock, ListLabelSelection, Selection};
 use crate::{CmdError, CmdResult, CommandSpec, Session, p};
 
 #[derive(Clone, PartialEq)]
@@ -22,6 +22,7 @@ struct StateKey {
     pending: Option<CharProps>,
     pending_at: Option<Pos>,
     column: Option<ColumnBlock>,
+    list_label: Option<(u32, u8)>,
     font_gen: u64,
 }
 
@@ -45,6 +46,7 @@ fn state_key(s: &Session) -> StateKey {
         pending: s.pending.clone(),
         pending_at: s.pending_at.clone(),
         column: s.column.clone(),
+        list_label: s.list_label_selection().map(|ll| (ll.num, ll.level)),
         font_gen: wordcraft_fonts::FontDb::global().generation(),
     }
 }
@@ -257,8 +259,17 @@ fn selection(s: &Session) -> Option<(Pos, Pos)> {
     (a != b).then_some((a, b))
 }
 
+/// Apply character formatting to the currently selected list level's numbering.
+fn mutate_list_label(s: &mut Session, ll: &ListLabelSelection, f: &dyn Fn(&mut CharProps)) -> CmdResult {
+    super::lists::mutate_level(s, ll.num, ll.level, &|lv| f(&mut lv.chr))?;
+    sel_result(s)
+}
+
 /// [`apply`], with `target` choosing what a non-column selection formats.
 fn apply_to(s: &mut Session, target: fn(&Session) -> Option<(Pos, Pos)>, f: &dyn Fn(&mut CharProps)) -> CmdResult {
+    if let Some(ll) = s.list_label_selection() {
+        return mutate_list_label(s, &ll, f);
+    }
     // A column selection formats each row's piece.
     if let Some(rows) = column_rows(s) {
         for (a, b) in rows {
@@ -301,6 +312,15 @@ fn apply_to(s: &mut Session, target: fn(&Session) -> Option<(Pos, Pos)>, f: &dyn
 /// Empty targets use pending caret formatting or the selected text box paragraph mark.
 fn resolved(s: &Session) -> Vec<ResolvedChar> {
     let mut out = Vec::new();
+    if let Some(ll) = s.list_label_selection()
+        && let Some(lvl) = s.doc.numbering.level(ll.num, ll.level)
+    {
+        let p = s.doc.para_at(&ll.sel.focus);
+        let style = p.and_then(|p| p.props.style.as_deref());
+        let props = p.map_or_else(|| lvl.chr.clone(), |p| p.mark.clone().overlaid(&lvl.chr));
+        out.push(s.doc.styles.resolve_char(style, &props));
+        return out;
+    }
     if let Some(rows) = column_rows(s) {
         for (a, b) in rows {
             let Some(p) = s.doc.para_at(&a) else { continue };
@@ -472,6 +492,10 @@ fn resize(s: &mut Session, next: &dyn Fn(f32) -> f32) -> CmdResult {
         c.size = Some(size);
         c.size_cs = Some(size);
     };
+    if let Some(ll) = s.list_label_selection() {
+        let size = resolved(s).first().map(|r| r.size).unwrap_or(11.0);
+        return mutate_list_label(s, &ll, &|c| set(c, size));
+    }
     let ranges = column_rows(s).or_else(|| selected_text_box(s).or_else(|| target(s)).map(|range| vec![range]));
     let Some(ranges) = ranges else {
         // Pending typing props and an empty paragraph's mark get the same single change.
@@ -526,6 +550,9 @@ fn underline_color(s: &mut Session, v: &Value) -> CmdResult {
 /// Test the entire highlight target without the formatting-state query's run cap.
 /// Resolve one run at a time and stop at the first mismatch, without collecting them.
 fn target_has_highlight(s: &Session, h: Highlight) -> bool {
+    if s.list_label_selection().is_some() {
+        return resolved(s).iter().all(|r| r.highlight == h.rgb());
+    }
     let matches = |style: Option<&str>, props: &CharProps| s.doc.styles.resolve_char(style, props).highlight == h.rgb();
     let mut seen = false;
     if let Some(rows) = column_rows(s) {
@@ -616,6 +643,9 @@ fn highlight(s: &mut Session, v: &Value) -> CmdResult {
 /// `format.changeCase`: `mode` (lower, upper, title, sentence, toggle), or Shift+F3's cycle
 /// without one. Works on the selection, the word at the caret, or a selected text box's text.
 fn change_case(s: &mut Session, v: &Value) -> CmdResult {
+    if s.list_label_selection().is_some() {
+        return sel_result(s);
+    }
     let (a, b) = match selected_text_box(s) {
         Some(all) => all,
         None => {
@@ -889,6 +919,9 @@ fn convert_chars(src: &str, mode: &str, para_start: bool, turkic: &[bool]) -> Ve
 /// `format.clear` (Clear All Formatting): direct character formatting off and the paragraphs back
 /// to Normal, for the selection or a selected text box's text; at a caret, for what's typed next.
 fn clear(s: &mut Session, _: &Value) -> CmdResult {
+    if let Some(ll) = s.list_label_selection() {
+        return mutate_list_label(s, &ll, &|c| *c = CharProps::default());
+    }
     match selected_text_box(s).or_else(|| target(s)) {
         Some((a, b)) => {
             s.doc.format_range(&a, &b, &|c| *c = c.cleared())?;
@@ -910,6 +943,9 @@ fn clear(s: &mut Session, _: &Value) -> CmdResult {
 
 /// Remove direct character formatting, keeping the paragraph and any character style.
 fn reset_char(s: &mut Session, _: &Value) -> CmdResult {
+    if let Some(ll) = s.list_label_selection() {
+        return mutate_list_label(s, &ll, &|c| *c = CharProps { style: c.style.clone(), ..c.cleared() });
+    }
     match selected_text_box(s).or_else(|| target(s)) {
         Some((a, b)) => s.doc.format_range(&a, &b, &|c| *c = CharProps { style: c.style.clone(), ..c.cleared() })?,
         None => s.pending = Some(CharProps::default()),

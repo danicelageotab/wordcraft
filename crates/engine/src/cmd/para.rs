@@ -21,8 +21,11 @@ mod tools;
 pub(super) use format::drop_direct_indents;
 use format::{align, asian_typography, cur, direction, line_spacing, ls, set_align, set_props, tog};
 pub use format::{cur as selection_para, fmt, indent, outdent};
-pub use lists::{ListButtons, list_buttons, manage_list, touch_all};
-use lists::{list, restart_numbering};
+pub(crate) use lists::continue_list_from_typed_label;
+pub use lists::{ListButtons, ListNumberInfo, caret_list_number_info, list_buttons, manage_list, touch_all};
+use lists::{
+    can_continue_numbering, can_restart_numbering, can_set_numbering_value, continue_numbering, list, restart_numbering, set_numbering_value,
+};
 pub(crate) use outline::{ensure_heading_style, set_heading};
 use outline::{move_paras, outline_step, sort};
 use styles::{apply_style, apply_styles, create_style, delete_style, modify_style, set_visibility, style_id, update_to_match};
@@ -182,7 +185,13 @@ pub fn specs() -> Vec<CommandSpec> {
             })
         })
         .params(r#"{"level": 0-8}"#),
-        CommandSpec::new("para.restartNumbering", "Restart at 1", "Home › Paragraph › Numbering", restart_numbering),
+        CommandSpec::new("para.continueNumbering", "Continue Numbering", "Home › Paragraph › Numbering", continue_numbering)
+            .when(can_continue_numbering),
+        CommandSpec::new("para.restartNumbering", "Restart at 1", "Home › Paragraph › Numbering", restart_numbering)
+            .when(can_restart_numbering),
+        CommandSpec::new("para.setNumberingValue", "Set Numbering Value", "Home › Paragraph › Numbering", set_numbering_value)
+            .params(r#"{"value"?: n, "continue"?: bool}"#)
+            .when(can_set_numbering_value),
         CommandSpec::new("para.moveUp", "Move Paragraph Up", "Home › Paragraph", |s, _| move_paras(s, true))
             .key(if cfg!(target_os = "macos") { "Ctrl+Shift+Up" } else { "Alt+Shift+Up" }),
         CommandSpec::new("para.moveDown", "Move Paragraph Down", "Home › Paragraph", |s, _| move_paras(s, false))

@@ -707,7 +707,13 @@ impl WordApp {
             }
             "ui.paneDock" => return Some(panes::dock_command(self, p)),
             "ui.collapseRibbon" => {
-                self.ui.ribbon_collapsed = !self.ui.ribbon_collapsed;
+                // Ctrl+F1 (⌘⌥R), a double click on a tab, the strip's collapse button and the ribbon's right-click
+                // menu: `value` true collapses the ribbon to its tabs, false shows it again; no value toggles it.
+                match p.get("value") {
+                    None => self.ui.ribbon_collapsed = !self.ui.ribbon_collapsed,
+                    Some(Value::Bool(on)) => self.ui.ribbon_collapsed = *on,
+                    Some(_) => return Some(Err("`value` must be true or false".into())),
+                }
                 json!({"collapsed": self.ui.ribbon_collapsed})
             }
             "ui.focusRibbon" => {

@@ -2,6 +2,7 @@ use super::format::fmt;
 use super::lists::touch_all;
 use super::{CharProps, CmdError, CmdResult, ParaProps, Session, Style, StyleKind, Value, json, p, sel_result};
 use std::sync::Arc;
+use wordcraft_doc::props::NumRef;
 
 pub(super) fn style_id(s: &Session, name: &str) -> Result<String, CmdError> {
     s.doc.styles.find(name).map(|x| x.id.clone()).ok_or_else(|| CmdError::Params(format!("no style `{name}`")))
@@ -170,9 +171,12 @@ pub(super) fn create_style(s: &mut Session, v: &Value) -> CmdResult {
     if p::bool(v, "fromSelection").unwrap_or(true)
         && let Some(para) = s.doc.para_at(&s.sel.focus)
     {
+        let inherited = st.based_on.as_deref().and_then(|b| s.doc.styles.para_style_props(b).0.numbering);
         st.para = para.props.clone();
         st.para.style = None;
-        st.para.numbering = None;
+        // A numbered paragraph gives the style its list, so applying the style numbers text.
+        st.para.numbering = style_numbering(para.props.numbering, inherited);
+        st.para.list_item = None;
         // A symbol's own font is the symbol's, not the style's.
         st.chr = para.props_at(s.sel.focus.off).clone().without_symbol();
         st.chr.style = None;
@@ -231,7 +235,8 @@ pub(super) fn modify_style(s: &mut Session, v: &Value) -> CmdResult {
 /// style, character style and direct formatting, read at the start of the selection — so every
 /// paragraph using the style changes. A paragraph style is then applied to the selected
 /// paragraphs, whose direct formatting the style now carries is dropped (other direct formatting,
-/// a bold word say, stays). The style keeps its outline level and list numbering.
+/// a bold word say, stays). The style keeps its outline level, and its list numbering unless the
+/// selection is numbered directly: then the style takes that list and level.
 pub(super) fn update_to_match(s: &mut Session, v: &Value) -> CmdResult {
     let (a, b) = s.sel.ordered();
     let Some(para) = s.doc.para_at(&a).cloned() else { return sel_result(s) };
@@ -259,7 +264,7 @@ pub(super) fn update_to_match(s: &mut Session, v: &Value) -> CmdResult {
     };
     char_chain(&mut want_c, direct.style.as_deref());
     want_c.overlay(&CharProps { style: None, ..direct.formatting() });
-    want_p.overlay(&ParaProps { style: None, numbering: None, ..para.props.formatting() });
+    want_p.overlay(&ParaProps { style: None, numbering: None, list_item: None, ..para.props.formatting() });
     // How the style looks now, in the same terms.
     let (have_p, have_c) = match target.kind {
         StyleKind::Character => {
@@ -270,7 +275,23 @@ pub(super) fn update_to_match(s: &mut Session, v: &Value) -> CmdResult {
         _ => sheet.para_style_props(&id),
     };
     let chr = retarget(&target.chr, &have_c, &want_c, CHAR_KEEP)?;
-    let pp = if target.kind == StyleKind::Paragraph { retarget(&target.para, &have_p, &want_p, PARA_KEEP)? } else { target.para.clone() };
+    let mut pp = if target.kind == StyleKind::Paragraph { retarget(&target.para, &have_p, &want_p, PARA_KEEP)? } else { target.para.clone() };
+    let base_numbering = target.based_on.as_deref().and_then(|b| sheet.para_style_props(b).0.numbering);
+    let mut strip_numbering = None;
+    if target.kind == StyleKind::Paragraph
+        && let Some(n) = para.props.numbering
+    {
+        if n.num != 0 {
+            pp.numbering = (base_numbering != Some(n)).then_some(n);
+            strip_numbering = Some(n);
+        } else if base_numbering.is_some_and(|i| i.num != 0) {
+            pp.numbering = Some(n);
+            strip_numbering = Some(n);
+        } else if have_p.numbering.is_some_and(|i| i.num != 0) {
+            pp.numbering = None;
+            strip_numbering = Some(n);
+        }
+    }
     if let Some(st) = Arc::make_mut(&mut s.doc.styles).get_mut(&id) {
         st.chr = chr;
         st.para = pp;
@@ -282,6 +303,11 @@ pub(super) fn update_to_match(s: &mut Session, v: &Value) -> CmdResult {
             let p = s.doc.para_mut(a.story, &path)?;
             p.props.style = Some(id.clone());
             p.props = strip_matching(&p.props, &want_p, PARA_KEEP);
+            if let Some(sn) = strip_numbering
+                && p.props.numbering.is_some_and(|pn| pn == sn || (sn.num == 0 && pn.num == 0))
+            {
+                p.props.numbering = None;
+            }
             let len = p.len();
             p.format(0, len, &|c| *c = strip_matching(c, &want_c, CHAR_KEEP))?;
             p.mark = strip_matching(&p.mark, &want_c, CHAR_KEEP);
@@ -296,8 +322,14 @@ pub(super) fn update_to_match(s: &mut Session, v: &Value) -> CmdResult {
 const CHAR_KEEP: &[&str] = &["style", "link", "ins", "del", "fmtChange"];
 
 /// Paragraph properties Update to Match leaves alone: the style, its outline level (a heading
-/// stays a heading), list numbering and revisions.
-const PARA_KEEP: &[&str] = &["style", "outlineLevel", "numbering", "numChange", "fmtChange"];
+/// stays a heading), list numbering, list-item continuation state and revisions.
+const PARA_KEEP: &[&str] = &["style", "outlineLevel", "numbering", "listItem", "numChange", "fmtChange"];
+
+/// The list numbering a style takes from a paragraph's direct `numbering`: a list, or no list
+/// (`num` 0) only where the style's chain would otherwise give one (`inherited`).
+fn style_numbering(direct: Option<NumRef>, inherited: Option<NumRef>) -> Option<NumRef> {
+    direct.filter(|n| n.num != 0 || inherited.is_some_and(|i| i.num != 0))
+}
 
 fn props_map<T: serde::Serialize>(t: &T) -> serde_json::Map<String, Value> {
     match serde_json::to_value(t) {

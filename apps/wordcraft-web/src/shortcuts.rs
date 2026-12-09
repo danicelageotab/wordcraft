@@ -20,6 +20,40 @@ pub(super) struct BrowserKey<'a> {
     pub composing: bool,
 }
 
+/// Snapshot of a DOM element's focus-ownership properties used to distinguish WordCraft's own
+/// `<canvas>` and `eframe`'s hidden `TextAgent` `<input>` from host-page controls in
+/// `data-host="page"` mode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct FocusElement<'a> {
+    pub is_canvas: bool,
+    pub is_canvas_next_sibling: bool,
+    pub tag_name: &'a str,
+    pub input_type: Option<&'a str>,
+    pub autocapitalize: Option<&'a str>,
+    pub pointer_events: Option<&'a str>,
+    pub opacity: Option<&'a str>,
+    pub is_content_editable: bool,
+}
+
+/// Returns `true` iff `el` is WordCraft's `<canvas>` or `eframe`'s hidden sibling `TextAgent`
+/// `<input>` (created in `eframe::web::text_agent::TextAgent::attach_unfocused`).
+///
+/// Any host-page `<input>`, `<textarea>`, `<select>`, `[contenteditable]`, `<button>`, or
+/// `<body>` returns `false`, so capture-phase `keydown` never steals shortcuts from host-page
+/// controls even before `eframe::App::update` / `raw_input_hook` runs its next tick.
+pub(super) fn is_wordcraft_focus_element(el: FocusElement<'_>) -> bool {
+    if el.is_canvas {
+        return true;
+    }
+    el.is_canvas_next_sibling
+        && !el.is_content_editable
+        && el.tag_name.eq_ignore_ascii_case("input")
+        && el.input_type.is_none_or(|t| t.eq_ignore_ascii_case("text"))
+        && el.autocapitalize.is_some_and(|a| a.eq_ignore_ascii_case("off"))
+        && el.pointer_events.is_some_and(|p| p.trim().eq_ignore_ascii_case("none"))
+        && el.opacity.is_some_and(|o| o.trim() == "0")
+}
+
 /// Whether `wordcraft-web` should call `preventDefault()` on this `keydown` event while WordCraft
 /// has focus so the browser does not open its own Find bar or History view.
 ///
@@ -66,7 +100,7 @@ fn matches_letter(key: &str, code: &str, ascii_lower: char, physical_code: &str)
 
 #[cfg(test)]
 mod tests {
-    use super::{BrowserKey, should_prevent_browser_default};
+    use super::{BrowserKey, FocusElement, is_wordcraft_focus_element, should_prevent_browser_default};
 
     fn key<'a>(key: &'a str, code: &'a str) -> BrowserKey<'a> {
         BrowserKey { key, code, ctrl: false, meta: false, alt: false, shift: false, composing: false }
@@ -143,6 +177,62 @@ mod tests {
             BrowserKey { meta: true, alt: true, ..key("i", "KeyI") },
         ] {
             assert!(!should_prevent_browser_default(ev), "unexpected preventDefault for {ev:?}");
+        }
+    }
+
+    fn text_agent_input() -> FocusElement<'static> {
+        FocusElement {
+            is_canvas: false,
+            is_canvas_next_sibling: true,
+            tag_name: "INPUT",
+            input_type: Some("text"),
+            autocapitalize: Some("off"),
+            pointer_events: Some("none"),
+            opacity: Some("0"),
+            is_content_editable: false,
+        }
+    }
+
+    #[test]
+    fn recognizes_canvas_and_eframe_text_agent_as_wordcraft_focus_owners() {
+        assert!(is_wordcraft_focus_element(FocusElement {
+            is_canvas: true,
+            is_canvas_next_sibling: false,
+            tag_name: "CANVAS",
+            input_type: None,
+            autocapitalize: None,
+            pointer_events: None,
+            opacity: None,
+            is_content_editable: false,
+        }));
+        assert!(is_wordcraft_focus_element(text_agent_input()));
+        assert!(is_wordcraft_focus_element(FocusElement { input_type: None, ..text_agent_input() }));
+    }
+
+    #[test]
+    fn rejects_host_page_inputs_and_other_elements() {
+        for el in [
+            // Ordinary host-page <input> elsewhere in the document.
+            FocusElement { is_canvas_next_sibling: false, pointer_events: None, opacity: None, ..text_agent_input() },
+            // Visible host-page <input> placed right after <canvas>.
+            FocusElement { pointer_events: None, opacity: None, autocapitalize: None, ..text_agent_input() },
+            // Host-page <input> with opacity: 0 but interactive pointer-events.
+            FocusElement { pointer_events: Some("auto"), ..text_agent_input() },
+            // Host-page <input> with pointer-events: none but visible.
+            FocusElement { opacity: Some("1"), ..text_agent_input() },
+            // Host-page <input type="search"> next to canvas.
+            FocusElement { input_type: Some("search"), ..text_agent_input() },
+            // Hidden input not immediately adjacent to canvas.
+            FocusElement { is_canvas_next_sibling: false, ..text_agent_input() },
+            // Host-page <textarea>, <select>, contenteditable, <button>, <body>.
+            FocusElement { tag_name: "TEXTAREA", input_type: None, ..text_agent_input() },
+            FocusElement { tag_name: "SELECT", input_type: None, ..text_agent_input() },
+            FocusElement { tag_name: "DIV", input_type: None, is_content_editable: true, ..text_agent_input() },
+            FocusElement { is_content_editable: true, ..text_agent_input() },
+            FocusElement { tag_name: "BUTTON", input_type: None, is_canvas_next_sibling: false, ..text_agent_input() },
+            FocusElement { tag_name: "BODY", input_type: None, is_canvas_next_sibling: false, ..text_agent_input() },
+        ] {
+            assert!(!is_wordcraft_focus_element(el), "unexpected focus ownership for {el:?}");
         }
     }
 }

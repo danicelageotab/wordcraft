@@ -79,7 +79,7 @@ pub fn start() {
                     if let Err(e) = listen_for_paste(web_paste.clone(), browser_focused.clone()) {
                         log::error!("browser paste listener is unavailable: {e}");
                     }
-                    if let Err(e) = listen_for_shortcuts(canvas_el, browser_focused.clone()) {
+                    if let Err(e) = listen_for_shortcuts(canvas_el) {
                         log::error!("browser shortcut listener is unavailable: {e}");
                     }
 
@@ -376,18 +376,55 @@ fn listen_for_paste(paste: WebPaste, focused: Rc<Cell<bool>>) -> Result<(), Stri
     Ok(())
 }
 
-/// Prevents the browser's own Find bar and History shortcuts while WordCraft has focus so
+/// Returns `true` when `el` is WordCraft's `<canvas>` or `eframe`'s hidden sibling `TextAgent`
+/// `<input>`, never an unrelated host-page `<input>`, `<textarea>`, `<select>`, or
+/// `[contenteditable]` control.
+fn is_wordcraft_dom_element(canvas_el: &web_sys::Element, el: &web_sys::Element) -> bool {
+    if el == canvas_el {
+        return true;
+    }
+    if canvas_el.next_element_sibling().as_ref() != Some(el) {
+        return false;
+    }
+    let tag_name = el.tag_name();
+    let input_type = el.get_attribute("type");
+    let autocapitalize = el.get_attribute("autocapitalize");
+    let html_el = el.dyn_ref::<web_sys::HtmlElement>();
+    let is_content_editable = html_el.is_some_and(web_sys::HtmlElement::is_content_editable);
+    let style = html_el.map(web_sys::HtmlElement::style);
+    let pointer_events = style.as_ref().and_then(|s| s.get_property_value("pointer-events").ok());
+    let opacity = style.as_ref().and_then(|s| s.get_property_value("opacity").ok());
+    crate::shortcuts::is_wordcraft_focus_element(crate::shortcuts::FocusElement {
+        is_canvas: false,
+        is_canvas_next_sibling: true,
+        tag_name: &tag_name,
+        input_type: input_type.as_deref(),
+        autocapitalize: autocapitalize.as_deref(),
+        pointer_events: pointer_events.as_deref(),
+        opacity: opacity.as_deref(),
+        is_content_editable,
+    })
+}
+
+/// Prevents the browser's own Find bar and History shortcuts while WordCraft owns live DOM focus so
 /// `Ctrl+F` / `Cmd+F`, `Ctrl+G` / `Cmd+G`, `F3`, and `Ctrl+H` reach eframe and WordCraft instead
 /// of opening Chrome's Find in page or History. Registered in capture phase on `document` because
 /// eframe stops propagation on the canvas and its hidden text input.
-fn listen_for_shortcuts(canvas_el: web_sys::Element, focused: Rc<Cell<bool>>) -> Result<(), String> {
+fn listen_for_shortcuts(canvas_el: web_sys::Element) -> Result<(), String> {
     let document = web_sys::window().and_then(|w| w.document()).ok_or("no document")?;
     let doc = document.clone();
     let on_keydown = wasm_bindgen::closure::Closure::<dyn FnMut(web_sys::KeyboardEvent)>::new(move |e: web_sys::KeyboardEvent| {
-        if e.default_prevented() {
+        if e.default_prevented() || doc.hidden() {
             return;
         }
-        if !focused.get() && doc.active_element().as_ref() != Some(&canvas_el) {
+        let active_el = doc.active_element();
+        let target_el = e.target().and_then(|t| t.dyn_into::<web_sys::Element>().ok());
+        let owned = match (active_el.as_ref(), target_el.as_ref()) {
+            (Some(active), Some(target)) if active == target => is_wordcraft_dom_element(&canvas_el, active),
+            (Some(active), Some(target)) => is_wordcraft_dom_element(&canvas_el, active) && is_wordcraft_dom_element(&canvas_el, target),
+            _ => false,
+        };
+        if !owned {
             return;
         }
         let key = e.key();

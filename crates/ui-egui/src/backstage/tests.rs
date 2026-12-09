@@ -1046,3 +1046,371 @@ fn print_settings_buttons_stay_clear_of_the_bar_and_the_preview() {
         assert!(button.min.x >= column.min.x && button.max.x <= column.max.x - 4.0, "{name} leaves the bar's lane: {button:?} {column:?}");
     }
 }
+
+/// Helper: build a `WordApp` backed by an in-memory web recent-document store (mirroring
+/// `wordcraft-web`'s IndexedDB store) and browser-style saves.
+struct WebRecentFixture {
+    stored: std::rc::Rc<std::cell::RefCell<std::collections::HashMap<String, Vec<u8>>>>,
+    events: std::rc::Rc<std::cell::RefCell<Vec<crate::RecentOpenEvent>>>,
+    open_requests: std::rc::Rc<std::cell::RefCell<Vec<(u64, String)>>>,
+}
+
+impl WebRecentFixture {
+    fn new() -> Self {
+        Self {
+            stored: std::rc::Rc::new(std::cell::RefCell::new(std::collections::HashMap::new())),
+            events: std::rc::Rc::new(std::cell::RefCell::new(Vec::new())),
+            open_requests: std::rc::Rc::new(std::cell::RefCell::new(Vec::new())),
+        }
+    }
+
+    /// Build `Services` wired to this store; `auto_reply` delivers `Loaded`/`Missing` immediately
+    /// on each `open_recent` call (set `false` to simulate delayed/out-of-order async replies).
+    fn services(&self, auto_reply: bool) -> Services {
+        let store_map = self.stored.clone();
+        let forget_map = self.stored.clone();
+        let rename_map = self.stored.clone();
+        let clear_map = self.stored.clone();
+        let open_map = self.stored.clone();
+        let open_events = self.events.clone();
+        let open_reqs = self.open_requests.clone();
+        let take_events = self.events.clone();
+        Services {
+            store_recent: Some(Box::new(move |path, bytes| {
+                store_map.borrow_mut().insert(path.to_string(), bytes.to_vec());
+            })),
+            forget_recent: Some(Box::new(move |path| {
+                forget_map.borrow_mut().remove(path);
+            })),
+            rename_recent: Some(Box::new(move |old, new| {
+                let mut map = rename_map.borrow_mut();
+                if let Some(bytes) = map.remove(old) {
+                    map.insert(new.to_string(), bytes);
+                } else {
+                    map.remove(new);
+                }
+            })),
+            clear_recent: Some(Box::new(move || {
+                clear_map.borrow_mut().clear();
+            })),
+            open_recent: Some(Box::new(move |id, path| {
+                open_reqs.borrow_mut().push((id, path.to_string()));
+                if auto_reply {
+                    let event = match open_map.borrow().get(path) {
+                        Some(bytes) => crate::RecentOpenEvent::Loaded { id, path: path.to_string(), bytes: bytes.clone() },
+                        None => crate::RecentOpenEvent::Missing { id, path: path.to_string() },
+                    };
+                    open_events.borrow_mut().push(event);
+                }
+            })),
+            take_recent_events: Some(Box::new(move || std::mem::take(&mut *take_events.borrow_mut()))),
+            ..Services::default()
+        }
+    }
+
+    fn app(&self, files: &Arc<ScriptedFiles>, auto_reply: bool) -> WordApp {
+        let host = craft::host::Host::builder(crate::APP).files(files.clone()).build();
+        WordApp::new(wordcraft_engine::Session::new(wordcraft_doc::Document::new()), self.services(auto_reply)).with_host(Arc::new(host))
+    }
+}
+
+fn docx_bytes(text: &str) -> Vec<u8> {
+    let doc = wordcraft_doc::Document::from_text(text);
+    wordcraft_engine::io::save_bytes("sample.docx", &doc).expect("serialize docx")
+}
+
+#[test]
+fn web_recent_document_opens_from_file_home_and_updates_on_save() {
+    let fixture = WebRecentFixture::new();
+    let files = Arc::new(
+        ScriptedFiles::answering([
+            Picked::Saved { path: std::path::PathBuf::from("00-geosuite.docx"), file_type: None },
+            Picked::Downloaded("00-geosuite.docx".into()),
+        ])
+        .in_browser(),
+    );
+    let mut a = fixture.app(&files, true);
+
+    // 1. Open a document from bytes (like GeoSuite `wordcraft:open` or browser file picker).
+    let initial = docx_bytes("Original from Drive");
+    let b64 = wordcraft_engine::cmd::insert::base64_encode(&initial);
+    a.run("file.open", json!({"path": "00-geosuite.docx", "data": b64})).unwrap();
+    assert!(fixture.stored.borrow().contains_key("00-geosuite.docx"), "opening from bytes caches recent bytes");
+    assert_eq!(a.ui.recent.first().map(String::as_str), Some("00-geosuite.docx"));
+
+    // 2. Close the document so it is no longer open in the session (simulating a reload / new tab).
+    a.run("file.close", json!({"force": true})).unwrap();
+    assert!(a.session.find_open(std::path::Path::new("00-geosuite.docx")).is_none());
+
+    // 3. Click the recent entry on File › Open through the real Backstage UI.
+    let mut h = file_page(a, "open");
+    recent_row(&h, "00-geosuite.docx").expect("recent row shown").click();
+    h.run_steps(4);
+
+    assert!(!h.state().ui.backstage, "reopening a web recent document closes Backstage");
+    assert!(h.state().backstage_state.open_error.is_none(), "no open error");
+    assert_eq!(h.state().session.doc.plain_text(wordcraft_doc::StoryRef::Body), "Original from Drive");
+    assert_eq!(h.state().session.path.as_deref(), Some(std::path::Path::new("00-geosuite.docx")));
+
+    // 4. Edit and Save: first save of a recent-reopened doc must send `saveAs: true` so a host
+    //    does not overwrite another tab's file; once settled, the second save sends `saveAs: false`
+    //    and recent storage holds the updated bytes.
+    h.state_mut().run("text.insert", json!({"text": " — edited"})).unwrap();
+    h.state_mut().run("file.save", json!({})).unwrap();
+    h.run_steps(2);
+    assert!(files.requests()[0].save_as, "first save of recent-reopened doc asks host as Save As");
+
+    h.state_mut().run("text.insert", json!({"text": " twice"})).unwrap();
+    h.state_mut().run("file.save", json!({})).unwrap();
+    h.run_steps(2);
+    assert!(!files.requests()[1].save_as, "subsequent save after host settled uses plain Save");
+
+    // 5. Close and reopen again: must reflect the latest saved edits.
+    h.state_mut().run("file.close", json!({"force": true})).unwrap();
+    h.state_mut().run("ui.backstage", json!({"value": true, "page": "home"})).unwrap();
+    h.run_steps(4);
+    recent_row(&h, "00-geosuite.docx").expect("recent row on Home").click();
+    h.run_steps(4);
+    assert!(!h.state().ui.backstage);
+    let text = h.state().session.doc.plain_text(wordcraft_doc::StoryRef::Body);
+    assert!(text.contains("edited") && text.contains("twice"), "reopened doc carries latest saved text: {text:?}");
+}
+
+#[test]
+fn web_recent_missing_document_stays_on_backstage_with_clear_error() {
+    let fixture = WebRecentFixture::new();
+    let files = Arc::new(ScriptedFiles::new().in_browser());
+    let mut a = fixture.app(&files, true);
+    a.ui.recent = vec!["stale.docx".into()];
+
+    let mut h = file_page(a, "open");
+    recent_row(&h, "stale.docx").expect("stale row shown").click();
+    h.run_steps(4);
+
+    assert!(h.state().ui.backstage, "Backstage stays open when a web recent entry is missing");
+    let err = h.state().backstage_state.open_error.as_deref().expect("open_error set");
+    assert!(err.contains("isn't stored in this browser"), "clear user message, got: {err}");
+    assert!(!err.contains("files are opened through the browser on the web"), "never shows raw wasm read error");
+}
+
+#[test]
+fn web_recent_discards_stale_out_of_order_load_and_prunes_inventory() {
+    let fixture = WebRecentFixture::new();
+    let files = Arc::new(ScriptedFiles::new().in_browser());
+    let mut a = fixture.app(&files, false);
+    a.ui.recent = vec!["first.docx".into(), "second.docx".into(), "ghost.docx".into()];
+    fixture.stored.borrow_mut().insert("first.docx".into(), docx_bytes("First doc"));
+    fixture.stored.borrow_mut().insert("second.docx".into(), docx_bytes("Second doc"));
+    fixture.stored.borrow_mut().insert("orphan.docx".into(), docx_bytes("Orphan doc"));
+
+    let mut h = file_page(a, "open");
+
+    // Startup inventory drops uncached `ghost.docx` from Recent and collects orphaned `orphan.docx` from IndexedDB.
+    fixture.events.borrow_mut().push(crate::RecentOpenEvent::Inventory(vec!["first.docx".into(), "second.docx".into(), "orphan.docx".into()]));
+    h.run_steps(2);
+    assert_eq!(h.state().ui.recent, vec!["first.docx", "second.docx"]);
+    assert!(!fixture.stored.borrow().contains_key("orphan.docx"), "orphaned IDB blob absent from Recent is forgotten");
+
+    // Click first.docx, then immediately click second.docx before first resolves.
+    recent_row(&h, "first.docx").expect("first row").click();
+    h.run_steps(1);
+    recent_row(&h, "second.docx").expect("second row").click();
+    h.run_steps(1);
+    let reqs = fixture.open_requests.borrow().clone();
+    assert_eq!(reqs.len(), 2);
+
+    // Deliver first (stale) then second: only second must open.
+    let first_bytes = fixture.stored.borrow()["first.docx"].clone();
+    let second_bytes = fixture.stored.borrow()["second.docx"].clone();
+    fixture.events.borrow_mut().push(crate::RecentOpenEvent::Loaded { id: reqs[0].0, path: "first.docx".into(), bytes: first_bytes });
+    fixture.events.borrow_mut().push(crate::RecentOpenEvent::Loaded { id: reqs[1].0, path: "second.docx".into(), bytes: second_bytes });
+    h.run_steps(3);
+
+    assert!(!h.state().ui.backstage);
+    assert_eq!(h.state().session.doc.plain_text(wordcraft_doc::StoryRef::Body), "Second doc");
+    assert_eq!(h.state().session.path.as_deref(), Some(std::path::Path::new("second.docx")));
+}
+
+#[test]
+fn web_recent_already_open_switches_without_store_read_and_remove_clear_forget() {
+    let fixture = WebRecentFixture::new();
+    let files = Arc::new(ScriptedFiles::new().in_browser());
+    let mut a = fixture.app(&files, true);
+
+    let alpha = docx_bytes("Alpha body");
+    let beta = docx_bytes("Beta body");
+    a.run("file.open", json!({"path": "alpha.docx", "data": wordcraft_engine::cmd::insert::base64_encode(&alpha)})).unwrap();
+    a.run("file.open", json!({"path": "beta.docx", "data": wordcraft_engine::cmd::insert::base64_encode(&beta)})).unwrap();
+    assert!(fixture.stored.borrow().contains_key("alpha.docx"));
+    assert!(fixture.stored.borrow().contains_key("beta.docx"));
+
+    // Clicking already-open alpha.docx switches synchronously without asking `open_recent`.
+    let mut h = file_page(a, "open");
+    recent_row(&h, "alpha.docx").expect("alpha row").click();
+    h.run_steps(3);
+    assert!(fixture.open_requests.borrow().is_empty(), "already-open doc does not hit IndexedDB");
+    assert_eq!(h.state().session.doc.plain_text(wordcraft_doc::StoryRef::Body), "Alpha body");
+
+    // ui.recentRemove forgets the single entry; ui.recentClear clears all.
+    h.state_mut().run("ui.recentRemove", json!({"path": "beta.docx"})).unwrap();
+    assert!(!fixture.stored.borrow().contains_key("beta.docx"));
+    assert!(fixture.stored.borrow().contains_key("alpha.docx"));
+
+    h.state_mut().run("ui.recentClear", json!({})).unwrap();
+    assert!(fixture.stored.borrow().is_empty());
+}
+
+#[test]
+fn web_recent_download_with_different_format_does_not_overwrite_original_entry() {
+    let fixture = WebRecentFixture::new();
+    let files = Arc::new(ScriptedFiles::answering([Picked::Downloaded("report.odt".into())]).in_browser());
+    let mut a = fixture.app(&files, true);
+
+    let original = docx_bytes("Original docx body");
+    a.run("file.open", json!({"path": "report.docx", "data": wordcraft_engine::cmd::insert::base64_encode(&original)})).unwrap();
+    assert_eq!(fixture.stored.borrow().get("report.docx").map(Vec::as_slice), Some(original.as_slice()));
+
+    // Standalone browser Save As to another format returns `Picked::Downloaded` (`records_file() == false`):
+    // it must not overwrite `"report.docx"` in IndexedDB with `.odt` bytes.
+    a.run("text.insert", json!({"text": " modified"})).unwrap();
+    a.run("file.saveAs", json!({"path": "report.odt"})).unwrap();
+    let mut h = harness(a, egui::vec2(1440.0, 900.0));
+    h.run_steps(2);
+
+    assert_eq!(fixture.stored.borrow().get("report.docx").map(Vec::as_slice), Some(original.as_slice()));
+    h.state_mut().run("file.close", json!({"force": true})).unwrap();
+    h.state_mut().run("ui.backstage", json!({"value": true, "page": "open"})).unwrap();
+    h.run_steps(4);
+    recent_row(&h, "report.docx").expect("report row").click();
+    h.run_steps(4);
+
+    assert!(!h.state().ui.backstage);
+    assert_eq!(h.state().session.doc.plain_text(wordcraft_doc::StoryRef::Body), "Original docx body");
+}
+
+#[test]
+fn web_recent_cancelled_password_prompt_does_not_mark_later_host_open_as_save_as() {
+    let fixture = WebRecentFixture::new();
+    let files = Arc::new(ScriptedFiles::answering([Picked::Downloaded("secret.docx".into())]).in_browser());
+    let mut a = fixture.app(&files, true);
+
+    let locked = wordcraft_engine::io::save_bytes_with(
+        "secret.docx",
+        &wordcraft_doc::Document::from_text("Protected copy"),
+        Some("sesame"),
+        &Default::default(),
+    )
+    .expect("serialize encrypted docx");
+    fixture.stored.borrow_mut().insert("secret.docx".into(), locked);
+    a.ui.recent = vec!["secret.docx".into()];
+
+    // Click protected recent doc, then cancel its password prompt.
+    let mut h = file_page(a, "open");
+    recent_row(&h, "secret.docx").expect("secret row").click();
+    h.run_steps(4);
+    assert!(h.state().dialog_host.open_dialogs().iter().any(|d| d.key.as_deref() == Some("password")), "password prompt opened");
+    h.get_by_label("Cancel").click();
+    h.run_steps(4);
+    assert!(h.state().dialog_host.open_dialogs().is_empty(), "password prompt closed after Cancel");
+
+    // A later host `wordcraft:open` of `secret.docx` must cache its new bytes and save with `saveAs: false`.
+    let fresh = docx_bytes("Fresh from host");
+    h.state_mut().run("file.open", json!({"path": "secret.docx", "data": wordcraft_engine::cmd::insert::base64_encode(&fresh)})).unwrap();
+    assert_eq!(fixture.stored.borrow().get("secret.docx").map(Vec::as_slice), Some(fresh.as_slice()));
+    h.state_mut().run("file.save", json!({})).unwrap();
+    h.run_steps(2);
+    assert!(!files.requests()[0].save_as, "host-opened doc after cancelled recent password prompt uses plain Save");
+}
+
+#[test]
+fn web_recent_encrypt_forgets_prior_plaintext_and_refuses_unencrypted_formats() {
+    let fixture = WebRecentFixture::new();
+    let files = Arc::new(
+        ScriptedFiles::answering([
+            Picked::Saved { path: std::path::PathBuf::from("secret.rtf"), file_type: None },
+            Picked::Downloaded("other.rtf".into()),
+            Picked::Saved { path: std::path::PathBuf::from("secret.docx"), file_type: None },
+            Picked::Cancelled,
+        ])
+        .in_browser(),
+    );
+    let mut a = fixture.app(&files, true);
+
+    // 1. Open plaintext document from bytes: cached in IndexedDB.
+    let plain = docx_bytes("Top secret body");
+    a.run("file.open", json!({"path": "secret.docx", "data": wordcraft_engine::cmd::insert::base64_encode(&plain)})).unwrap();
+    assert!(fixture.stored.borrow().contains_key("secret.docx"));
+
+    // 2. Encrypting immediately forgets prior plaintext bytes from IndexedDB.
+    a.run("file.encrypt", json!({"password": "sesame"})).unwrap();
+    assert!(!fixture.stored.borrow().contains_key("secret.docx"), "file.encrypt forgets prior plaintext");
+
+    // 3. Saving an encrypted document in a non-encryptable format (.rtf) must NOT cache plaintext
+    //    and must forget any stale entry under that name (both Saved and Downloaded).
+    fixture.stored.borrow_mut().insert("secret.rtf".into(), b"stale rtf".to_vec());
+    fixture.stored.borrow_mut().insert("other.rtf".into(), b"stale other".to_vec());
+    a.run("file.saveAs", json!({"path": "secret.rtf"})).unwrap();
+    let mut h = harness(a, egui::vec2(1440.0, 900.0));
+    h.run_steps(2);
+    assert!(!fixture.stored.borrow().contains_key("secret.rtf"), "non-encryptable .rtf is never cached and stale copy forgotten");
+
+    h.state_mut().run("file.saveAs", json!({"path": "other.rtf"})).unwrap();
+    h.run_steps(2);
+    assert!(!fixture.stored.borrow().contains_key("other.rtf"), "downloaded non-encryptable .rtf forgets stale copy");
+
+    // 4. Saving in an encryptable format (.docx) caches the encrypted ciphertext (requires password).
+    h.state_mut().run("file.saveAs", json!({"path": "secret.docx"})).unwrap();
+    h.run_steps(2);
+    let stored_bytes = fixture.stored.borrow().get("secret.docx").cloned().expect("encrypted .docx is cached");
+    assert!(wordcraft_engine::io::open_bytes("secret.docx", &stored_bytes).is_err(), "cached .docx bytes are encrypted, not plaintext");
+    let (unlocked, encrypted) = wordcraft_engine::io::open_bytes_with("secret.docx", &stored_bytes, Some("sesame")).expect("opens with password");
+    assert!(encrypted, "stored .docx is password-protected");
+    assert_eq!(unlocked.plain_text(wordcraft_doc::StoryRef::Body), "Top secret body");
+
+    // 5. Inline `file.saveAs` with `password` on a plaintext document immediately forgets the old plaintext entry.
+    let plain2 = docx_bytes("Second plaintext");
+    h.state_mut().run("file.open", json!({"path": "plain2.docx", "data": wordcraft_engine::cmd::insert::base64_encode(&plain2)})).unwrap();
+    assert!(fixture.stored.borrow().contains_key("plain2.docx"));
+    h.state_mut().run("file.saveAs", json!({"path": "locked2.docx", "password": "sesame"})).unwrap();
+    assert!(!fixture.stored.borrow().contains_key("plain2.docx"), "file.saveAs with password forgets prior plaintext");
+}
+
+#[test]
+fn web_recent_rename_moves_cached_bytes_and_reopens() {
+    let dir = std::env::temp_dir().join(format!("wordcraft-web-recent-rename-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let draft_path = dir.join("draft.docx");
+    let final_path = dir.join("final.docx");
+    let initial = docx_bytes("Renamed document body");
+    std::fs::write(&draft_path, &initial).unwrap();
+    let draft_str = draft_path.to_string_lossy().into_owned();
+    let final_str = final_path.to_string_lossy().into_owned();
+
+    let fixture = WebRecentFixture::new();
+    let files = Arc::new(ScriptedFiles::new().in_browser());
+    let mut a = fixture.app(&files, true);
+
+    a.run("file.open", json!({"path": draft_str, "data": wordcraft_engine::cmd::insert::base64_encode(&initial)})).unwrap();
+    assert!(fixture.stored.borrow().contains_key(&draft_str));
+
+    // Rename moves cached bytes from `draft.docx` to `final.docx` and updates Recent.
+    a.run("file.rename", json!({"name": "final"})).unwrap();
+    assert!(!fixture.stored.borrow().contains_key(&draft_str), "old key removed on rename");
+    assert!(fixture.stored.borrow().contains_key(&final_str), "new key holds bytes after rename");
+    assert_eq!(a.ui.recent.first().map(String::as_str), Some(final_str.as_str()));
+    assert!(!a.ui.recent.contains(&draft_str));
+
+    // Close and reopen `final.docx` from Backstage File › Open (via web recent storage, not disk).
+    let _ = std::fs::remove_file(&final_path);
+    a.run("file.close", json!({"force": true})).unwrap();
+    let mut h = file_page(a, "open");
+    recent_row(&h, "final.docx").expect("renamed recent row shown").click();
+    h.run_steps(4);
+
+    assert!(!h.state().ui.backstage, "renamed recent document reopens cleanly");
+    assert!(h.state().backstage_state.open_error.is_none());
+    assert_eq!(h.state().session.doc.plain_text(wordcraft_doc::StoryRef::Body), "Renamed document body");
+    assert_eq!(h.state().session.path.as_deref(), Some(final_path.as_path()));
+    let _ = std::fs::remove_dir_all(&dir);
+}

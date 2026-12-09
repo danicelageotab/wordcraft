@@ -1,9 +1,9 @@
-use super::services::Services;
+use super::services::{MAX_RECENT_DOCUMENT_BYTES, RecentOpenEvent, Services};
 use super::state::{AutoSaveBlock, PromptSave, keeps_everything};
 use super::{
-    DEFAULT_TAB, MAX_DICTIONARY, MAX_RECENT, SaveInFlight, Session, Status, Value, WordApp, applied_font, canvas, chrome, crop, dialogs, documents,
-    file_dialogs, i18n, json, panes, printing, push_recent_font, read_aloud, recent_fonts_from, ribbon, system_clipboard, table_pen, theme,
-    updates_ui, window_ui, windows, zotero,
+    DEFAULT_TAB, MAX_DICTIONARY, MAX_RECENT, RecentSaveBytes, SaveInFlight, Session, Status, Value, WordApp, applied_font, canvas, chrome, crop,
+    dialogs, documents, file_dialogs, i18n, json, panes, printing, push_recent_font, read_aloud, recent_fonts_from, ribbon, system_clipboard,
+    table_pen, theme, updates_ui, window_ui, windows, zotero,
 };
 use craft::platform::clock::monotonic_ms;
 use craft::theme::ComponentSet;
@@ -146,6 +146,12 @@ impl WordApp {
             autosave_choice: None,
             read_from: None,
             saves_in_flight: Vec::new(),
+            recent_open_seq: 0,
+            pending_recent_open: None,
+            opening_from_recent_store: false,
+            recent_reopened: Default::default(),
+            recent_reopened_pending: Default::default(),
+            stored_web_recent: Default::default(),
             fallback_chooser: false,
             font_generation: wordcraft_fonts::FontDb::global().generation(),
             #[cfg(test)]
@@ -389,6 +395,7 @@ impl WordApp {
         // draws, for itself.
         self.window_work(ctx);
         self.drain_inbox();
+        self.poll_recent_open();
         crate::keys::tick_paste_wait(self, ctx);
         self.paste_arrived(ctx);
         // Focus hides the title bar's search box: a search left open there has no box to show it, and would keep

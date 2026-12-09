@@ -39,7 +39,7 @@ fn run_actions(app: &mut WordApp, actions: Vec<StartAction>) {
             }
             StartAction::OpenRecent(path) => {
                 let failed = open_recent(app, &path.to_string_lossy()).err();
-                if failed.is_none() {
+                if failed.is_none() && !app.ui.backstage {
                     app.canvas.focus_page_after_pass();
                 }
                 app.backstage_state.open_error = failed;

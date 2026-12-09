@@ -5,8 +5,8 @@ use craft::quit::{CloseAnswer, CloseScope};
 
 use super::command_board::command_enabled;
 use super::{
-    MAX_RECENT, SaveInFlight, Value, WordApp, applied_font, chrome, crop, dialogs, file_dialogs, i18n, json, keeps_everything, panes, printing,
-    push_recent_font, system_clipboard, table_pen, theme, zotero,
+    MAX_RECENT_DOCUMENT_BYTES, RecentSaveBytes, SaveInFlight, Value, WordApp, applied_font, chrome, crop, dialogs, file_dialogs, i18n, json,
+    keeps_everything, panes, printing, push_recent_font, system_clipboard, table_pen, theme, zotero,
 };
 use crate::{colors, paste_picture};
 
@@ -170,6 +170,7 @@ impl WordApp {
 
     fn execute_command(&mut self, id: &str, params: Value, bitmap_if_empty: bool) -> Result<Value, String> {
         self.clear_command_targets(id);
+        self.clear_pending_recent_open(id);
         if let Some(error) = self.document_required_error(id) {
             return Err(error);
         }
@@ -220,6 +221,7 @@ impl WordApp {
                     return Err("only Word documents (.docx, .docm, .dotx, .dotm) and OpenDocument text files (.odt, .ott) can be saved with a password, and it can't be empty".into());
                 }
                 self.session.run("file.encrypt", &json!({"password": pw})).map_err(|e| e.to_string())?;
+                self.forget_current_web_recent();
             }
             // Like a failed native save, a failed serialization or delivery keeps the save stamps.
             let dirty_before = self.session.dirty;
@@ -276,8 +278,10 @@ impl WordApp {
             // save marks it saved. A Save under a name the page never sent (an untitled document,
             // an imported .doc saved as .docx) is a new file too, never an overwrite.
             let opened_name = self.session.path.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().to_string());
-            let new_file = id == "file.saveAs" || opened_name.as_deref() != Some(name.as_str());
+            let document = self.session.document_id();
+            let new_file = id == "file.saveAs" || opened_name.as_deref() != Some(name.as_str()) || self.recent_reopened.contains(&document);
             let len = bytes.len();
+            let recent_bytes = self.capture_recent_save_bytes(marked_saved, &name, &bytes);
             // PLAN: assumed `self.host.files()` is the app's `craft::host::Files`.
             let request = PickRequest::save("document").file_name(name.clone()).save_as(marked_saved && new_file);
             let ticket = self.host.files().save(request, bytes);
@@ -287,10 +291,9 @@ impl WordApp {
             }
             // The browser's picker writes the file later (#1315): until it says how that went
             // (`settle_saves` reads the ticket), the document's save isn't confirmed.
-            let document = self.session.document_id();
             let rev = self.session.rev();
             let pending = ticket.0;
-            self.saves_in_flight.push(SaveInFlight { ticket, name: name.clone(), document, marked_saved, rev, undo_stamp });
+            self.saves_in_flight.push(SaveInFlight { ticket, name: name.clone(), document, marked_saved, rev, undo_stamp, recent_bytes });
             return Ok(json!({"downloaded": name, "bytes": len, "pendingSave": pending}));
         }
         if self.browser_saves() && id == "file.printPdf" {
@@ -305,7 +308,15 @@ impl WordApp {
             let document = self.session.document_id();
             let rev = self.session.rev();
             let pending = ticket.0;
-            self.saves_in_flight.push(SaveInFlight { ticket, name: name.clone(), document, marked_saved: false, rev, undo_stamp: None });
+            self.saves_in_flight.push(SaveInFlight {
+                ticket,
+                name: name.clone(),
+                document,
+                marked_saved: false,
+                rev,
+                undo_stamp: None,
+                recent_bytes: RecentSaveBytes::None,
+            });
             return Ok(json!({
                 "downloaded": name,
                 "pages": plan.pages.len(),
@@ -379,28 +390,45 @@ impl WordApp {
         {
             self.status_long(tl!("Saved. Edits in the formatted view meant writing the Markdown out again, so its own layout wasn't kept."));
         }
-        // A renamed file is the same file: AutoSave keeps covering it, and Recent drops the old name.
-        if r.is_ok()
-            && id == "file.rename"
-            && let Some(old) = old_path.filter(|old| self.session.path.as_ref() != Some(old))
-        {
-            if self.autosave_path.as_ref() == Some(&old) {
-                self.autosave_path = self.session.path.clone();
-            }
-            if self.read_from.as_ref() == Some(&old) {
-                self.read_from = self.session.path.clone();
-            }
-            let old = old.to_string_lossy();
-            self.ui.recent.retain(|r| *r != old);
-        }
         if let Ok(v) = &r {
+            if id == "file.rename" {
+                self.sync_renamed_path(old_path);
+            }
             self.keep_web_font(id, &params, v);
+            self.keep_web_recent(id, &params, v);
         }
         self.after_command(id);
         if let Err(e) = &r {
             self.status(e.clone());
         }
         r
+    }
+
+    /// Keep AutoSave, on-disk tracking, Recent, and web recent storage aligned after `file.rename`.
+    fn sync_renamed_path(&mut self, old_path: Option<std::path::PathBuf>) {
+        let Some(old) = old_path.filter(|old| self.session.path.as_ref() != Some(old)) else {
+            return;
+        };
+        if self.autosave_path.as_ref() == Some(&old) {
+            self.autosave_path = self.session.path.clone();
+        }
+        if self.read_from.as_ref() == Some(&old) {
+            self.read_from = self.session.path.clone();
+        }
+        let old = old.to_string_lossy().to_string();
+        self.ui.recent.retain(|r| *r != old);
+        if let Some(new) = self.session.path.as_ref().map(|p| p.to_string_lossy().to_string()) {
+            self.rename_web_recent(&old, &new);
+        } else {
+            self.forget_web_recent(&old);
+        }
+    }
+
+    /// Web: forget the current document's cached recent bytes (e.g. after setting a password).
+    fn forget_current_web_recent(&mut self) {
+        if let Some(path) = self.session.path.as_ref().map(|p| p.to_string_lossy().to_string()) {
+            self.forget_web_recent(&path);
+        }
     }
 
     /// Web: store a font added from bytes, or forget the removed ones ([`Services::store_font`]).
@@ -425,6 +453,62 @@ impl WordApp {
             }
             _ => {}
         }
+    }
+
+    /// Web: store a document opened from bytes for reopening from Recent, invalidate prior
+    /// plaintext after `file.encrypt`, and mark documents reopened from browser recent storage
+    /// so their first hosted Save uses `saveAs: true`.
+    fn keep_web_recent(&mut self, id: &str, params: &Value, result: &Value) {
+        if id == "file.encrypt" {
+            if self.session.password.is_some() {
+                self.forget_current_web_recent();
+            }
+            return;
+        }
+        if id != "file.open" || result.get("alreadyOpen").and_then(Value::as_bool) == Some(true) {
+            return;
+        }
+        let Some(path) = self.session.path.as_ref().map(|p| p.to_string_lossy().to_string()) else {
+            return;
+        };
+        if self.opening_from_recent_store || self.recent_reopened_pending.remove(&path) {
+            self.recent_reopened.insert(self.session.document_id());
+            return;
+        }
+        if self.services.store_recent.is_none() {
+            return;
+        }
+        let Some(data) = params.get("data").and_then(Value::as_str) else {
+            return;
+        };
+        let max_b64 = MAX_RECENT_DOCUMENT_BYTES / 3 * 4 + 8;
+        if data.len() > max_b64 {
+            log::warn!("recent document {path} is over the {} MiB browser recent limit; not cached", MAX_RECENT_DOCUMENT_BYTES >> 20);
+            self.forget_web_recent(&path);
+            return;
+        }
+        if let Some(bytes) = wordcraft_engine::cmd::insert::base64_decode(data) {
+            self.store_web_recent(&path, &bytes);
+        }
+    }
+
+    /// Drop any in-flight web recent-document read when a newer open/new command starts.
+    fn clear_pending_recent_open(&mut self, id: &str) {
+        if matches!(id, "file.new" | "file.newFromTemplate") || (id == "file.open" && !self.opening_from_recent_store) {
+            self.pending_recent_open = None;
+        }
+    }
+
+    /// Capture saved bytes for browser recent storage when the save marks the document saved.
+    fn capture_recent_save_bytes(&self, marked_saved: bool, name: &str, bytes: &[u8]) -> RecentSaveBytes {
+        if !marked_saved || self.services.store_recent.is_none() {
+            return RecentSaveBytes::None;
+        }
+        if self.session.password.is_some() && !wordcraft_engine::io::can_encrypt(name) {
+            log::warn!("recent document {name} is password-protected in a non-encryptable format; not cached");
+            return RecentSaveBytes::Forget;
+        }
+        if bytes.len() <= MAX_RECENT_DOCUMENT_BYTES { RecentSaveBytes::Bytes(bytes.to_vec()) } else { RecentSaveBytes::Forget }
     }
 
     /// User commands can ask for a supported Save As target or an opening password (#55).
@@ -550,12 +634,8 @@ impl WordApp {
         // The open document goes to the front of the recent list after every command. The recent
         // commands (`ui.recentRemove`, `ui.recentClear`) return from `ui_command` before this
         // runs, so taking a document off the list is never undone by the re-add (#2716).
-        if let Some(p) = self.session.path.as_ref().map(|p| p.to_string_lossy().to_string())
-            && self.ui.recent.first() != Some(&p)
-        {
-            self.ui.recent.retain(|r| *r != p);
-            self.ui.recent.insert(0, p);
-            self.ui.recent.truncate(MAX_RECENT);
+        if let Some(p) = self.session.path.as_ref().map(|p| p.to_string_lossy().to_string()) {
+            self.push_recent_path(p);
         }
         if !self.session.status.is_empty() {
             // Engine messages are English; the catalog translates the ones it knows.
@@ -1022,6 +1102,10 @@ impl WordApp {
                 if self.ui.recent.len() == before {
                     return Some(Err(format!("`{path}` is not on the recent list")));
                 }
+                self.forget_web_recent(path);
+                if resolved != path {
+                    self.forget_web_recent(&resolved);
+                }
                 let saved = self.flush_prefs();
                 if !matches!(saved, Some(Err(_))) {
                     let name = std::path::Path::new(path).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or(path.to_string());
@@ -1035,6 +1119,7 @@ impl WordApp {
                 // Clear the whole list, as Word's registry clear does for recent documents (#2716).
                 let removed = self.ui.recent.len();
                 self.ui.recent.clear();
+                self.clear_web_recent();
                 let saved = self.flush_prefs();
                 if !matches!(saved, Some(Err(_))) {
                     self.status(i18n::fmt(tl!("Removed {count} documents from the recent list"), &[("count", &removed.to_string())]));

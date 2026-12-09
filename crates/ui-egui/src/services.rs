@@ -1,3 +1,24 @@
+/// Largest document kept in browser recent-document storage (32 MiB): keeps IndexedDB bounded
+/// while covering ordinary documents.
+pub const MAX_RECENT_DOCUMENT_BYTES: usize = 32 << 20;
+/// Largest total footprint kept in browser recent-document storage (128 MiB): caps aggregate
+/// IndexedDB usage across recent entries with least-recently-used eviction.
+pub const MAX_RECENT_TOTAL_BYTES: usize = 128 << 20;
+
+/// Outcome of an asynchronous recent-document operation from browser storage (IndexedDB).
+#[derive(Debug)]
+pub enum RecentOpenEvent {
+    /// Stored bytes for request `id` and recent entry `path`.
+    Loaded { id: u64, path: String, bytes: Vec<u8> },
+    /// Request `id` for `path` had no stored copy in browser storage.
+    Missing { id: u64, path: String },
+    /// Request `id` for `path` could not be read from browser storage.
+    Failed { id: u64, path: String, error: String },
+    /// Keys currently available in browser recent storage, delivered once on start-up so entries
+    /// that cannot be reopened (from an earlier build or cleared storage) are pruned from Recent.
+    Inventory(Vec<String>),
+}
+
 /// Platform services injected by the host. Files, the clipboard, animations and preferences
 /// reach the app through the framework's host, not through here.
 #[derive(Default)]
@@ -13,6 +34,20 @@ pub struct Services {
     pub store_font: Option<Box<dyn Fn(&str, &[u8])>>,
     /// Web: forget a stored font (its stored file name) once the user removes it.
     pub forget_font: Option<Box<dyn Fn(&str)>>,
+    /// Web: keep a recently opened or saved document (its name, file bytes) for reopening from
+    /// File › Home and File › Open on later visits. Desktop reopens directly from disk.
+    pub store_recent: Option<Box<dyn Fn(&str, &[u8])>>,
+    /// Web: forget one stored recent document (removed from Recent, evicted, or oversized).
+    pub forget_recent: Option<Box<dyn Fn(&str)>>,
+    /// Web: move a stored recent document from `old` to `new` (`file.rename`).
+    pub rename_recent: Option<Box<dyn Fn(&str, &str)>>,
+    /// Web: forget every stored recent document (`ui.recentClear`).
+    pub clear_recent: Option<Box<dyn Fn()>>,
+    /// Web: start reading the stored recent document `path` for request `id`; the outcome arrives
+    /// through [`Self::take_recent_events`]. `None` on desktop.
+    pub open_recent: Option<Box<dyn Fn(u64, &str)>>,
+    /// Web: drain pending [`RecentOpenEvent`]s from browser recent-document storage.
+    pub take_recent_events: Option<Box<dyn Fn() -> Vec<RecentOpenEvent>>>,
     /// Web: request browser to query and load local installed fonts (`window.queryLocalFonts()`).
     pub load_system_fonts: Option<Box<dyn Fn()>>,
     /// Web: read the browser's async Clipboard API (`navigator.clipboard.read()` / `readText()`)

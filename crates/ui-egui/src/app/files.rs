@@ -4,7 +4,10 @@ use craft::quit::{CloseAnswer, CloseGuard, CloseScope, GuardStep};
 use craft::ui::dialog::{DialogId, DialogResult, HostedUnsavedChangesDialog, UnsavedChangesDialog};
 use craft::ui::shell::embed::CloseDecision;
 
-use super::{AutoSaveBlock, PromptSave, Value, WordApp, file_dialogs, i18n, json, keeps_everything, panes, printing};
+use super::{
+    AutoSaveBlock, MAX_RECENT, MAX_RECENT_DOCUMENT_BYTES, PromptSave, RecentOpenEvent, RecentSaveBytes, Value, WordApp, file_dialogs, i18n, json,
+    keeps_everything, panes, printing,
+};
 
 /// The close operation in progress: the unsaved-changes guard, the command it holds back and the
 /// prompt it has open.
@@ -432,14 +435,39 @@ impl WordApp {
                 log::info!("saved {} through the save picker", save.name);
                 // The page now holds the document as that file (a hosted Save As or first Save, S-L159):
                 // the next Save goes back to it. A download names nothing the app could reopen.
-                if save.marked_saved
-                    && picked.records_file()
-                    && let Some(path) = picked.first_path()
-                {
-                    if save.document == current {
-                        self.session.path = Some(path);
+                if save.marked_saved {
+                    let settled_path = if picked.records_file()
+                        && let Some(path) = picked.first_path()
+                    {
+                        if save.document == current {
+                            self.session.path = Some(path.clone());
+                        } else {
+                            let _ = self.session.with_document(save.document, |s| s.path = Some(path.clone()));
+                        }
+                        self.recent_reopened.remove(&save.document);
+                        Some(path)
                     } else {
-                        let _ = self.session.with_document(save.document, |s| s.path = Some(path));
+                        let existing = if save.document == current {
+                            self.session.path.clone()
+                        } else {
+                            self.session.with_document(save.document, |s| s.path.clone()).ok().flatten()
+                        };
+                        // Only refresh the existing recent entry when this download wrote that same
+                        // file name/format; a standalone browser Save As to a different name or
+                        // format (e.g. `.doc` -> `.docx`, or `.docx` -> `.odt`) must not overwrite
+                        // the original key with incompatible bytes.
+                        existing.filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy() == save.name))
+                    };
+                    if let Some(path) = settled_path {
+                        let path_str = path.to_string_lossy().to_string();
+                        self.push_recent_path(path_str.clone());
+                        match std::mem::replace(&mut save.recent_bytes, RecentSaveBytes::None) {
+                            RecentSaveBytes::Bytes(bytes) => self.store_web_recent(&path_str, &bytes),
+                            RecentSaveBytes::Forget => self.forget_web_recent(&path_str),
+                            RecentSaveBytes::None => {}
+                        }
+                    } else if matches!(save.recent_bytes, RecentSaveBytes::Forget) {
+                        self.forget_web_recent(&save.name);
                     }
                 }
             } else if save.marked_saved && save.document == current {
@@ -877,6 +905,169 @@ impl WordApp {
             self.ui.backstage = false;
         }
         r
+    }
+
+    /// Move `path` to the front of the Recent list, evicting any entries past `MAX_RECENT`.
+    pub(crate) fn push_recent_path(&mut self, path: String) {
+        if self.ui.recent.first() == Some(&path) {
+            return;
+        }
+        self.ui.recent.retain(|r| *r != path);
+        self.ui.recent.insert(0, path);
+        if self.ui.recent.len() > MAX_RECENT {
+            let evicted: Vec<String> = self.ui.recent.drain(MAX_RECENT..).collect();
+            for old in evicted {
+                self.forget_web_recent(&old);
+            }
+        }
+    }
+
+    /// Web: persist `bytes` for recent document `path` when within [`MAX_RECENT_DOCUMENT_BYTES`],
+    /// or forget any older copy under `path` when the new file exceeds the cap.
+    pub(crate) fn store_web_recent(&mut self, path: &str, bytes: &[u8]) {
+        if self.services.store_recent.is_none() {
+            return;
+        }
+        if bytes.len() > MAX_RECENT_DOCUMENT_BYTES {
+            log::warn!(
+                "recent document {path} is {} bytes, over the {} MiB browser recent limit; not cached",
+                bytes.len(),
+                MAX_RECENT_DOCUMENT_BYTES >> 20
+            );
+            self.forget_web_recent(path);
+            return;
+        }
+        self.stored_web_recent.insert(path.to_string());
+        if let Some(store) = &self.services.store_recent {
+            store(path, bytes);
+        }
+    }
+
+    /// Web: forget a single stored recent document.
+    pub(crate) fn forget_web_recent(&mut self, path: &str) {
+        self.stored_web_recent.remove(path);
+        if let Some(forget) = &self.services.forget_recent {
+            forget(path);
+        }
+    }
+
+    /// Web: move a stored recent document from `old` to `new` after `file.rename`.
+    pub(crate) fn rename_web_recent(&mut self, old: &str, new: &str) {
+        if old == new {
+            return;
+        }
+        if self.stored_web_recent.remove(old) {
+            self.stored_web_recent.insert(new.to_string());
+        }
+        if let Some(rename) = &self.services.rename_recent {
+            rename(old, new);
+        } else if let Some(forget) = &self.services.forget_recent {
+            forget(old);
+        }
+    }
+
+    /// Web: forget every stored recent document.
+    pub(crate) fn clear_web_recent(&mut self) {
+        self.stored_web_recent.clear();
+        if let Some(clear) = &self.services.clear_recent {
+            clear();
+        }
+    }
+
+    /// Web: start an asynchronous read of `path` from browser recent storage. Returns `false` on
+    /// desktop (where recent files open synchronously from disk).
+    pub(crate) fn request_web_recent_open(&mut self, path: &str) -> bool {
+        let Some(open) = &self.services.open_recent else {
+            return false;
+        };
+        self.recent_open_seq = self.recent_open_seq.wrapping_add(1);
+        let id = self.recent_open_seq;
+        self.pending_recent_open = Some((id, path.to_string()));
+        self.backstage_state.open_error = None;
+        open(id, path);
+        true
+    }
+
+    /// Web: apply completed reads and start-up inventory from browser recent storage.
+    pub(crate) fn poll_recent_open(&mut self) {
+        let events = match &self.services.take_recent_events {
+            Some(take) => take(),
+            None => return,
+        };
+        for event in events {
+            match event {
+                RecentOpenEvent::Inventory(keys) => {
+                    let stored: std::collections::HashSet<String> = keys.into_iter().collect();
+                    self.ui.recent.retain(|p| {
+                        stored.contains(p) || self.stored_web_recent.contains(p) || self.session.find_open(std::path::Path::new(p)).is_some()
+                    });
+                    let orphans: Vec<String> = stored
+                        .into_iter()
+                        .filter(|key| {
+                            !self.ui.recent.contains(key)
+                                && !self.stored_web_recent.contains(key)
+                                && self.session.find_open(std::path::Path::new(key)).is_none()
+                        })
+                        .collect();
+                    for key in orphans {
+                        self.forget_web_recent(&key);
+                    }
+                }
+                RecentOpenEvent::Loaded { id, path, bytes } => {
+                    if self.pending_recent_open.as_ref().is_none_or(|(pending_id, _)| *pending_id != id) {
+                        continue;
+                    }
+                    self.pending_recent_open = None;
+                    self.stored_web_recent.insert(path.clone());
+                    if self.session.find_open(std::path::Path::new(&path)).is_some() {
+                        match self.open_file(&path, None) {
+                            Ok(_) => {
+                                self.backstage_state.open_error = None;
+                                self.ui.backstage = false;
+                                self.canvas.focus_page_after_pass();
+                            }
+                            Err(e) => self.backstage_state.open_error = Some(e),
+                        }
+                        continue;
+                    }
+                    let data = wordcraft_engine::cmd::insert::base64_encode(&bytes);
+                    self.opening_from_recent_store = true;
+                    let result = self.run("file.open", json!({"path": path, "data": data}));
+                    self.opening_from_recent_store = false;
+                    match result {
+                        Ok(v) if v.get("pending").and_then(Value::as_str) == Some("password") => {
+                            self.recent_reopened_pending.insert(path);
+                            self.backstage_state.open_error = None;
+                        }
+                        Ok(_) => {
+                            self.backstage_state.open_error = None;
+                            self.ui.backstage = false;
+                            self.canvas.focus_page_after_pass();
+                        }
+                        Err(e) => {
+                            self.backstage_state.open_error = Some(e);
+                        }
+                    }
+                }
+                RecentOpenEvent::Missing { id, path } => {
+                    if self.pending_recent_open.as_ref().is_none_or(|(pending_id, _)| *pending_id != id) {
+                        continue;
+                    }
+                    self.pending_recent_open = None;
+                    let reason = tl!("this document isn't stored in this browser. Open it again from your files.");
+                    let msg = self.report_open_failure(&path, reason);
+                    self.backstage_state.open_error = Some(msg);
+                }
+                RecentOpenEvent::Failed { id, path, error } => {
+                    if self.pending_recent_open.as_ref().is_none_or(|(pending_id, _)| *pending_id != id) {
+                        continue;
+                    }
+                    self.pending_recent_open = None;
+                    let msg = self.report_open_failure(&path, &error);
+                    self.backstage_state.open_error = Some(msg);
+                }
+            }
+        }
     }
 }
 

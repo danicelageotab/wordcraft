@@ -108,6 +108,9 @@ fn settle_password(app: &mut WordApp, _ctx: &egui::Context, id: DialogId) -> Set
         return Settle::Keep;
     };
     let DialogResult::Ok(PasswordReply { secret, ask }) = result else {
+        if id == dialog_id("password") {
+            app.recent_reopened_pending.clear();
+        }
         return Settle::Done;
     };
     match ask {

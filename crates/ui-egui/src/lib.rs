@@ -115,7 +115,7 @@ mod state;
 pub(crate) use app::works_without_document;
 // PLAN: assumed shell-w13 leaves `HostSaveFn` and `Inbox` out of `services` (sh.A14 removes `host_save` and `inbox`).
 pub use app::fonts::ui_fonts;
-pub use services::Services;
+pub use services::{MAX_RECENT_DOCUMENT_BYTES, MAX_RECENT_TOTAL_BYTES, RecentOpenEvent, Services};
 pub use state::{AutoSaveBlock, keeps_everything};
 
 /// A status-bar message and when it stops showing.
@@ -126,6 +126,15 @@ pub(crate) struct Status {
     pub until: f64,
     /// The tone it reads in; failures are `Bad`.
     pub tone: craft::theme::variant::Tone,
+}
+
+/// Bytes captured from a browser Save so browser recent storage updates once the save settles.
+enum RecentSaveBytes {
+    None,
+    Bytes(Vec<u8>),
+    /// Over [`MAX_RECENT_DOCUMENT_BYTES`] or password-protected plaintext in a non-encryptable
+    /// format: drop any older cached copy under that name when settled.
+    Forget,
 }
 
 /// A save the browser's picker hasn't finished.
@@ -142,6 +151,8 @@ struct SaveInFlight {
     /// Puts back what a Save stamped (zoom, author, dates, revision) and the dirty flag, when the
     /// save doesn't reach its destination and nothing was edited since. `None` for an export.
     undo_stamp: Option<Box<dyn FnOnce(&mut wordcraft_engine::Session)>>,
+    /// Saved document bytes to persist in browser recent storage once the save succeeds.
+    recent_bytes: RecentSaveBytes,
 }
 
 /// File › Options › Advanced › Linux display server (#2184, `ui.displayServer`): how the desktop
@@ -551,6 +562,19 @@ pub struct WordApp {
     read_from: Option<std::path::PathBuf>,
     /// Web: saves the browser's picker hasn't finished yet (#1315).
     saves_in_flight: Vec<SaveInFlight>,
+    /// Web: monotonic id for asynchronous recent-document opens (`Services::open_recent`).
+    recent_open_seq: u64,
+    /// Web: latest pending recent-document open request `(id, path)`.
+    pending_recent_open: Option<(u64, String)>,
+    /// Web: true while `poll_recent_open` is replaying `file.open` from browser recent storage.
+    opening_from_recent_store: bool,
+    /// Web: open documents loaded from browser recent storage rather than sent by the host page;
+    /// their first hosted Save uses `saveAs: true` so the host does not overwrite another file.
+    recent_reopened: std::collections::HashSet<u64>,
+    /// Web: password-protected recent paths awaiting their password prompt before joining `recent_reopened`.
+    recent_reopened_pending: std::collections::HashSet<String>,
+    /// Web: recent paths stored during this session (protected from start-up inventory pruning).
+    stored_web_recent: std::collections::HashSet<String>,
     /// The Save Changes prompt this window is running and the command it holds back.
     pub(crate) closing: Option<app::Closing>,
     /// The file dialog the host is showing, and what its answer is for ([`file_dialogs`]).

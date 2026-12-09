@@ -23,6 +23,7 @@ use wordcraft_ui_egui::prefs::Prefs;
 use wordcraft_ui_egui::{Services, WordApp};
 
 mod font_store;
+mod recent_store;
 mod recovery_store;
 const CANVAS_ID: &str = "wordcraft_canvas";
 const LOADING_ID: &str = "wordcraft_loading";
@@ -133,6 +134,7 @@ pub fn start() {
                     install_recovery_flush(&flush_recovery, &ctx);
                     let messages = Rc::new(RefCell::new(Vec::new()));
                     let mut services = services(&host, ctx.clone(), dirty, messages.clone(), intake, web_paste.clone());
+                    recent_store::connect(&mut services, ctx.clone());
                     if let Some(bridge) = &app_bridge {
                         bridge.connect(&mut services, sender.clone());
                     }

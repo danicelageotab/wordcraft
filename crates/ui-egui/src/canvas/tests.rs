@@ -3287,3 +3287,176 @@ fn new_window_is_disabled_in_single_window_mode() {
     assert!(!h.state().session.windows.available);
     assert!(h.state().session.why_disabled("view.newWindow").is_some());
 }
+
+/// GEOAPP-2022 (H1): Entering Split via `Ctrl+Alt+S` transfers keyboard focus to the active split
+/// pane without clicking, so typing, arrow navigation, and `Ctrl+Z` undo keep working immediately.
+#[test]
+fn split_entry_via_keyboard_keeps_focus_for_typing_and_undo() {
+    let mut a = WordApp::new(wordcraft_engine::Session::new(wordcraft_doc::Document::from_text("Hello")), Default::default());
+    a.run("caret.docEnd", json!({})).unwrap();
+    a.ui.animations = crate::theme::Animations::Off;
+    let mut h = crate::test_harness::builder().with_size(egui::vec2(1280.0, 900.0)).with_step_dt(1.0 / 60.0).build_ui_state(
+        |ui, app: &mut WordApp| {
+            let ctx = ui.ctx().clone();
+            app.logic(&ctx);
+            app.ui(ui);
+        },
+        a,
+    );
+    steps(&mut h, 4);
+    assert!(h.state().canvas.focused(&h.ctx), "page starts with keyboard focus");
+
+    let mod_key = if cfg!(target_os = "macos") {
+        egui::Modifiers::MAC_CMD | egui::Modifiers::COMMAND
+    } else {
+        egui::Modifiers::CTRL | egui::Modifiers::COMMAND
+    };
+    let press_chord = |h: &mut H, mods: egui::Modifiers, key: egui::Key| {
+        h.event(egui::Event::ModifiersChanged(mods));
+        h.event(egui::Event::Key { key, physical_key: Some(key), pressed: true, repeat: false, modifiers: mods });
+        h.app_frame();
+        h.event(egui::Event::Key { key, physical_key: Some(key), pressed: false, repeat: false, modifiers: egui::Modifiers::NONE });
+        h.event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+        steps(h, 2);
+    };
+
+    // Enter Split via Mod+Alt+S (Ctrl+Alt+S).
+    press_chord(&mut h, mod_key | egui::Modifiers::ALT, egui::Key::S);
+    assert!(h.state().session.view.split, "Ctrl+Alt+S toggled split on");
+    assert!(h.state().canvas.split.open, "split UI opened");
+    assert!(h.state().canvas.focused(&h.ctx), "entering split via keyboard kept focus on active pane");
+
+    // Type immediately without clicking a pane.
+    h.event(egui::Event::Text(" world".into()));
+    steps(&mut h, 2);
+    assert_eq!(h.state().session.doc.plain_text(wordcraft_doc::StoryRef::Body), "Hello world");
+
+    // Arrow key moves caret inside the focused split pane.
+    let off_before = h.state().session.sel.focus.off;
+    press_chord(&mut h, egui::Modifiers::NONE, egui::Key::ArrowLeft);
+    assert_eq!(h.state().session.sel.focus.off, off_before - 1, "ArrowLeft moved caret in split pane");
+
+    // Ctrl+Z undoes the typed text without clicking.
+    press_chord(&mut h, mod_key, egui::Key::Z);
+    assert_eq!(h.state().session.doc.plain_text(wordcraft_doc::StoryRef::Body), "Hello");
+
+    // Exiting Split via Ctrl+Alt+S also keeps keyboard focus.
+    press_chord(&mut h, mod_key | egui::Modifiers::ALT, egui::Key::S);
+    assert!(!h.state().session.view.split);
+    assert!(!h.state().canvas.split.open);
+    assert!(h.state().canvas.focused(&h.ctx), "exiting split via keyboard kept focus");
+}
+
+/// GEOAPP-2022 (M1): Split pre-pass ignores clicks/double-clicks while a popup/context menu is open
+/// or when a higher-order overlay covers the inactive pane or divider.
+#[test]
+fn split_pre_pass_ignores_clicks_on_popups_and_overlays() {
+    use crate::canvas::split::ActivePane;
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    let overlay_rect: Rc<Cell<Option<egui::Rect>>> = Rc::new(Cell::new(None));
+    let overlay_draw = overlay_rect.clone();
+    let mut a = WordApp::new(wordcraft_engine::Session::new(wordcraft_doc::Document::from_text("Line 1\nLine 2")), Default::default());
+    a.ui.animations = crate::theme::Animations::Off;
+    let mut h = crate::test_harness::builder().with_size(egui::vec2(1280.0, 900.0)).with_step_dt(1.0 / 60.0).build_ui_state(
+        move |ui, app: &mut WordApp| {
+            let ctx = ui.ctx().clone();
+            app.logic(&ctx);
+            app.ui(ui);
+            if let Some(rect) = overlay_draw.get() {
+                egui::Area::new(egui::Id::unique("split_test_overlay")).order(egui::Order::Foreground).fixed_pos(rect.min).show(&ctx, |ui| {
+                    let _ = ui.allocate_exact_size(rect.size(), egui::Sense::click());
+                });
+            }
+        },
+        a,
+    );
+    steps(&mut h, 4);
+    h.state_mut().run("view.split", json!({"value": true})).unwrap();
+    steps(&mut h, 3);
+    assert_eq!(h.state().canvas.split.active, ActivePane::Top);
+    let bottom_center = h.state().canvas.split.bottom_shown.rect.center();
+    let div_center = h.state().canvas.split.divider_rect.center();
+
+    let click_at = |h: &mut H, pos: egui::Pos2| {
+        h.event(egui::Event::PointerMoved(pos));
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
+        h.app_frame();
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
+        h.app_frame();
+    };
+
+    // 1. Open context menu (popup): clicking inactive bottom pane must not steal active pane.
+    h.state_mut().run("ui.contextMenu", json!({})).unwrap();
+    steps(&mut h, 2);
+    assert!(h.state().canvas.context_menu_open || egui::Popup::is_any_open(&h.ctx), "context menu popup opened");
+    click_at(&mut h, bottom_center);
+    steps(&mut h, 2);
+    assert_eq!(h.state().canvas.split.active, ActivePane::Top, "clicking while popup open did not switch active pane");
+    assert!(h.state().session.view.split);
+
+    // 2. Non-popup foreground overlay over bottom pane and divider: clicks and double-clicks are ignored.
+    overlay_rect.set(Some(egui::Rect::from_center_size(bottom_center, egui::vec2(240.0, 120.0))));
+    steps(&mut h, 2);
+    click_at(&mut h, bottom_center);
+    steps(&mut h, 2);
+    assert_eq!(h.state().canvas.split.active, ActivePane::Top, "clicking overlay over bottom pane did not steal focus");
+
+    overlay_rect.set(Some(egui::Rect::from_center_size(div_center, egui::vec2(240.0, 60.0))));
+    steps(&mut h, 25);
+    click_at(&mut h, div_center);
+    click_at(&mut h, div_center);
+    steps(&mut h, 2);
+    assert!(h.state().session.view.split, "double-clicking overlay over divider did not exit split");
+    assert!(h.state().canvas.split.open);
+
+    // 3. Once the overlay closes, clicking the bottom pane activates it normally.
+    overlay_rect.set(None);
+    steps(&mut h, 25);
+    click_at(&mut h, bottom_center);
+    steps(&mut h, 2);
+    assert_eq!(h.state().canvas.split.active, ActivePane::Bottom, "unoccluded click activates bottom pane");
+}
+
+/// GEOAPP-2022 (M2): Entering Read Mode while Split is open clears split geometry so `CanvasState::contains`
+/// does not misclassify Read Mode footer clicks as canvas hits.
+#[test]
+fn read_mode_clears_split_geometry_so_footer_is_not_canvas() {
+    let mut a = WordApp::new(wordcraft_engine::Session::new(wordcraft_doc::Document::from_text("Read mode test")), Default::default());
+    a.ui.animations = crate::theme::Animations::Off;
+    let mut h = crate::test_harness::builder().with_size(egui::vec2(1280.0, 900.0)).with_step_dt(1.0 / 60.0).build_ui_state(
+        |ui, app: &mut WordApp| {
+            let ctx = ui.ctx().clone();
+            app.logic(&ctx);
+            app.ui(ui);
+        },
+        a,
+    );
+    steps(&mut h, 4);
+    h.state_mut().run("view.split", json!({"value": true})).unwrap();
+    steps(&mut h, 3);
+    assert!(h.state().canvas.split.open);
+    let split_full = h.state().canvas.split.full_rect;
+    assert!(split_full.height() > 200.0);
+
+    // Enter Read Mode while split is enabled.
+    h.state_mut().run("view.readMode", json!({})).unwrap();
+    steps(&mut h, 3);
+    assert!(h.state().session.view.read_mode);
+    assert!(!h.state().canvas.split.open, "Read Mode cleared active split geometry");
+    assert_eq!(h.state().canvas.split.full_rect, egui::Rect::NOTHING);
+
+    let columns = h.state().canvas.shown.rect;
+    assert!(columns.bottom() < split_full.bottom() - 4.0, "Read Mode reserves footer below columns: columns={columns:?}, full={split_full:?}");
+    let footer_pt = egui::pos2(columns.center().x, (columns.bottom() + split_full.bottom()) * 0.5);
+    assert!(!h.state().canvas.contains(footer_pt), "Read Mode footer is not classified as canvas");
+    assert!(h.state().canvas.contains(columns.center()), "Read Mode columns still count as canvas");
+
+    // Leaving Read Mode back to Print Layout cleanly restores split and keyboard focus.
+    h.state_mut().run("view.printLayout", json!({})).unwrap();
+    steps(&mut h, 3);
+    assert!(!h.state().session.view.read_mode);
+    assert!(h.state().canvas.split.open);
+    assert!(h.state().canvas.focused(&h.ctx));
+}

@@ -816,6 +816,7 @@ pub fn show(app: &mut WordApp, ui: &mut Ui) {
     let side = app.canvas.page_side.unwrap_or(0.0);
     let layout = prepare_layout(app, full, &metrics, side, ui.ctx());
     if app.session.view.read_mode {
+        split::sync_transition(app, false);
         show_reading(app, ui, &layout, full, &metrics);
     } else {
         split::sync_transition(app, app.session.view.split);

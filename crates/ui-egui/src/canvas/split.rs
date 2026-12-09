@@ -90,10 +90,12 @@ pub(super) fn sync_transition(app: &mut WordApp, is_split: bool) {
         app.canvas.split.full_rect = Rect::NOTHING;
         app.canvas.split.divider_rect = Rect::NOTHING;
         app.canvas.split.open = true;
+        app.canvas.focus_pending = true;
     } else if !is_split && app.canvas.split.open {
         if app.canvas.split.active == ActivePane::Bottom {
             app.canvas.view = std::mem::take(&mut app.canvas.split.bottom_view);
             app.canvas.shown = std::mem::take(&mut app.canvas.split.bottom_shown);
+            app.canvas.split.top_shown = ShownPages::default();
         } else {
             app.canvas.shown = std::mem::take(&mut app.canvas.split.top_shown);
             app.canvas.split.bottom_view = PageViewState::default();
@@ -131,21 +133,29 @@ pub(super) fn activate_pane(app: &mut WordApp, ctx: &egui::Context, pane: Active
     app.canvas.focus_page(ctx);
 }
 
+/// Whether `pos` hits the base canvas layer rather than an overlay (popup, menu, mini toolbar,
+/// floating pane, dropped ribbon, or dialog).
+fn pointer_on_canvas_layer(ctx: &egui::Context, pos: egui::Pos2) -> bool {
+    ctx.layer_id_at(pos).is_none_or(|l| l.order == egui::Order::Background)
+}
+
 /// Checks pre-pass pointer interactions for split mode:
 /// - Double-clicking the divider removes the split (Word parity), returning `false` so this frame
 ///   falls straight through to the single-pane canvas.
 /// - Clicking inside the inactive pane activates it before drawing so the very first click places
 ///   the caret and starts any drag without requiring an extra activation click.
 pub(super) fn handle_pre_pass(app: &mut WordApp, ctx: &egui::Context, full: Rect) -> bool {
-    if app.modal_open() {
+    if app.modal_open() || app.canvas.context_menu_open || egui::Popup::is_any_open(ctx) {
         return true;
     }
     let div_band = divider_band(&app.canvas.split, full);
-    let double_clicked_divider = ctx.input(|i| {
-        i.pointer.button_double_clicked(PointerButton::Primary)
-            && i.pointer.interact_pos().or_else(|| i.pointer.latest_pos()).is_some_and(|p| div_band.contains(p))
+    let double_click_pos = ctx.input(|i| {
+        i.pointer.button_double_clicked(PointerButton::Primary).then(|| i.pointer.interact_pos().or_else(|| i.pointer.latest_pos())).flatten()
     });
-    if double_clicked_divider {
+    if let Some(pos) = double_click_pos
+        && div_band.contains(pos)
+        && pointer_on_canvas_layer(ctx, pos)
+    {
         let _ = app.run("view.split", json!({"value": false}));
         sync_transition(app, app.session.view.split);
         ctx.request_repaint();
@@ -160,6 +170,7 @@ pub(super) fn handle_pre_pass(app: &mut WordApp, ctx: &egui::Context, full: Rect
     });
     if let Some(pos) = press_pos
         && !div_band.contains(pos)
+        && pointer_on_canvas_layer(ctx, pos)
     {
         let target = if app.canvas.split.top_shown.rect.contains(pos) {
             Some(ActivePane::Top)

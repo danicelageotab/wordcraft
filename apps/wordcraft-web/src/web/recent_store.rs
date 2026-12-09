@@ -152,27 +152,36 @@ struct TxFuture {
     tx: IdbTransaction,
     slot: Rc<RefCell<Slot<()>>>,
     _complete: Closure<dyn FnMut()>,
-    _err: Closure<dyn FnMut()>,
+    _err: Closure<dyn FnMut(web_sys::Event)>,
     _abort: Closure<dyn FnMut()>,
 }
 
 impl TxFuture {
     fn new(tx: &IdbTransaction) -> Self {
         let slot = Slot::new();
+        let err_detail: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
         let ok_slot = Rc::clone(&slot);
         let complete = Closure::once(move || {
             Slot::finish(&ok_slot, Ok(()));
         });
-        let err_slot = Rc::clone(&slot);
         let err_tx = tx.clone();
-        let err = Closure::once(move || {
-            let msg = err_tx.error().map(|e| js_err(JsValue::from(e))).unwrap_or_else(|| "IndexedDB transaction failed".to_string());
-            Slot::finish(&err_slot, Err(msg));
+        let err_capture = Rc::clone(&err_detail);
+        let err = Closure::<dyn FnMut(web_sys::Event)>::new(move |ev: web_sys::Event| {
+            let mut captured = err_capture.borrow_mut();
+            if captured.is_some() {
+                return;
+            }
+            let dom_err = ev.target().and_then(|t| t.dyn_into::<IdbRequest>().ok()).and_then(|r| r.error().ok().flatten()).or_else(|| err_tx.error());
+            if let Some(e) = dom_err {
+                *captured = Some(js_err(JsValue::from(e)));
+            }
         });
         let abort_slot = Rc::clone(&slot);
         let abort_tx = tx.clone();
+        let abort_capture = Rc::clone(&err_detail);
         let abort = Closure::once(move || {
-            let msg = abort_tx.error().map(|e| js_err(JsValue::from(e))).unwrap_or_else(|| "IndexedDB transaction aborted".to_string());
+            let captured = abort_capture.borrow_mut().take();
+            let msg = abort_tx.error().map(|e| js_err(JsValue::from(e))).or(captured).unwrap_or_else(|| "IndexedDB transaction aborted".to_string());
             Slot::finish(&abort_slot, Err(msg));
         });
         tx.set_oncomplete(Some(complete.as_ref().unchecked_ref()));
@@ -339,12 +348,12 @@ impl WebRecentStore {
         let tx = db.transaction_with_str_sequence(&both_stores()).map_err(js_err)?;
         let docs = tx.object_store(DOCS_STORE).map_err(js_err)?;
         let meta = tx.object_store(META_STORE).map_err(js_err)?;
-        let doc_keys_req = docs.get_all_keys().map_err(js_err)?;
-        let meta_keys_req = meta.get_all_keys().map_err(js_err)?;
-        let meta_vals_req = meta.get_all().map_err(js_err)?;
-        let doc_keys = js_sys::Array::from(&idb_done(&doc_keys_req).await?);
-        let meta_keys = js_sys::Array::from(&idb_done(&meta_keys_req).await?);
-        let meta_vals = js_sys::Array::from(&idb_done(&meta_vals_req).await?);
+        let doc_keys_fut = RequestFuture::new(&docs.get_all_keys().map_err(js_err)?);
+        let meta_keys_fut = RequestFuture::new(&meta.get_all_keys().map_err(js_err)?);
+        let meta_vals_fut = RequestFuture::new(&meta.get_all().map_err(js_err)?);
+        let doc_keys = js_sys::Array::from(&doc_keys_fut.await?);
+        let meta_keys = js_sys::Array::from(&meta_keys_fut.await?);
+        let meta_vals = js_sys::Array::from(&meta_vals_fut.await?);
 
         let mut index = HashMap::with_capacity(doc_keys.length() as usize);
         for i in 0..doc_keys.length() {

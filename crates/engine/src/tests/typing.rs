@@ -4964,3 +4964,315 @@ fn arrow_keys_navigate_vertical_text() {
     run(&mut tbl, "caret.right", json!({}));
     assert_eq!(tbl.sel.focus, cell0(2), "single-line vertical cell Right falls back forwards along text");
 }
+
+#[test]
+fn continuous_numbered_list_with_intervening_text_via_typing() {
+    // GEOAPP-1991: patent claim numbering with intervening plain text between items.
+    let mut s = typed("1. A widget, comprising:\n\na first arm; and\na second arm.\n\n2. The widget of claim 1 further comprising a leg.");
+    let labels = |s: &mut Session| numbers(s).into_iter().map(|(l, _)| l).collect::<Vec<_>>();
+    let num_of = |s: &Session, i: usize| s.doc.para_at(&Pos::body(i, 0)).and_then(|p| p.props.numbering).map(|n| n.num);
+    assert_eq!(labels(&mut s), [Some("1.".into()), None, None, None, Some("2.".into())]);
+    assert_eq!(num_of(&s, 0), num_of(&s, 4), "item 2 continues item 1's list");
+    assert!(num_of(&s, 0).is_some_and(|n| n != 0));
+
+    // Pressing Enter after item 2 continues to item 3 on the same list.
+    typ(&mut s, "\nThe widget of claim 2.");
+    assert_eq!(labels(&mut s), [Some("1.".into()), None, None, None, Some("2.".into()), Some("3.".into())]);
+    assert_eq!(num_of(&s, 0), num_of(&s, 5));
+
+    // Inserting a new item after item 1 renumbers the later items automatically.
+    let p0_len = s.doc.para_at(&Pos::body(0, 0)).unwrap().len();
+    s.sel = crate::Selection::caret(Pos::body(0, p0_len));
+    typ(&mut s, "\nInserted claim.");
+    assert_eq!(labels(&mut s), [Some("1.".into()), Some("2.".into()), None, None, None, Some("3.".into()), Some("4.".into())]);
+
+    // DOCX round-trip keeps the shared list and continuous numbering.
+    let bytes = crate::io::save_bytes("claims.docx", &s.doc).unwrap();
+    let reopened = Session::new(crate::io::open_bytes("claims.docx", &bytes).unwrap());
+    let mut reopened = reopened;
+    assert_eq!(labels(&mut reopened), [Some("1.".into()), Some("2.".into()), None, None, None, Some("3.".into()), Some("4.".into())]);
+    assert_eq!(num_of(&reopened, 0), num_of(&reopened, 5));
+
+    // Undo right after typing "2. " reverts only the AutoFormat back to literal text.
+    let mut u = typed("1. First\n\nBody\n2. ");
+    assert_eq!(labels(&mut u), [Some("1.".into()), None, Some("2.".into())]);
+    run(&mut u, "edit.undo", json!({}));
+    assert_eq!(labels(&mut u), [Some("1.".into()), None, None]);
+    assert_eq!(u.doc.para_at(&Pos::body(2, 0)).unwrap().text, "2. ");
+
+    // Other numbering styles and custom formats also auto-continue across intervening text.
+    for (first, second, want_first, want_second) in [
+        ("1) Alpha", "2) Beta", "1)", "2)"),
+        ("a. Alpha", "b. Beta", "a.", "b."),
+        ("A. Alpha", "B. Beta", "A.", "B."),
+        ("I. Alpha", "II. Beta", "I.", "II."),
+    ] {
+        let mut m = typed(&format!("{first}\n\nIntervening\n{second}"));
+        assert_eq!(labels(&mut m), [Some(want_first.into()), None, Some(want_second.into())], "{first} -> {second}");
+        assert_eq!(num_of(&m, 0), num_of(&m, 2), "{first} -> {second} share list");
+    }
+
+    // Custom Define New Number Format ("Claim %1.") continues on "Claim 2. ".
+    let mut c = self::s();
+    typ(&mut c, "First widget");
+    run(&mut c, "para.defineNumber", json!({"format": "decimal", "text": "Claim %1.", "start": 1}));
+    typ(&mut c, "\n\nIntervening text\nClaim 2. Second widget");
+    assert_eq!(labels(&mut c), [Some("Claim 1.".into()), None, Some("Claim 2.".into())]);
+    assert_eq!(num_of(&c, 0), num_of(&c, 2));
+
+    // Typing "I. " after "A. .. H." continues the uppercase letter list (next: "J.") rather than
+    // starting a separate Outline Roman list, and "i) " after "a) .. h)" continues lowercase letters.
+    let mut upper = typed("A. 1\nB\nC\nD\nE\nF\nG\nH\n\nIntervening\nI. Ninth");
+    assert_eq!(labels(&mut upper)[0], Some("A.".into()));
+    assert_eq!(labels(&mut upper)[7], Some("H.".into()));
+    assert_eq!(labels(&mut upper)[9], Some("I.".into()));
+    assert_eq!(num_of(&upper, 0), num_of(&upper, 9), "I. continues A..H letter list");
+    typ(&mut upper, "\nTenth");
+    assert_eq!(labels(&mut upper)[10], Some("J.".into()));
+
+    let mut lower = typed("a) 1\nb\nc\nd\ne\nf\ng\nh\n\nIntervening\ni) Ninth");
+    assert_eq!(labels(&mut lower)[9], Some("i)".into()));
+    assert_eq!(num_of(&lower, 0), num_of(&lower, 9), "i) continues a..h letter list");
+    typ(&mut lower, "\nTenth");
+    assert_eq!(labels(&mut lower)[10], Some("j)".into()));
+
+    // Multilevel list: after level 2 ("i.") and intervening text, typing level 1 ("b. ") continues level 1.
+    let mut multi = typed("1. Top\n\tSub A\n\tSub i\n\n\n\nIntervening\nb. Sub B");
+    assert_eq!(labels(&mut multi)[0], Some("1.".into()));
+    assert_eq!(labels(&mut multi)[1], Some("a.".into()));
+    assert_eq!(labels(&mut multi)[2], Some("i.".into()));
+    assert_eq!(labels(&mut multi).last().cloned().flatten(), Some("b.".into()));
+    let last_idx = labels(&mut multi).len() - 1;
+    assert_eq!(num_of(&multi, 0), num_of(&multi, last_idx));
+}
+
+#[test]
+fn continue_numbering_command_across_intervening_text() {
+    let labels = |s: &mut Session| numbers(s).into_iter().map(|(l, _)| l).collect::<Vec<_>>();
+    let num_of = |s: &Session, i: usize| s.doc.para_at(&Pos::body(i, 0)).and_then(|p| p.props.numbering).map(|n| n.num);
+
+    // 1. Continue Numbering directly on a plain paragraph after intervening text.
+    let mut s = typed("1. A widget, comprising:\n\na first arm; and\na second arm.\n\nThe widget of claim 1.");
+    assert!(s.run("para.continueNumbering", &json!({})).is_ok());
+    assert_eq!(labels(&mut s), [Some("1.".into()), None, None, None, Some("2.".into())]);
+    assert_eq!(num_of(&s, 0), num_of(&s, 4));
+    // Already continuing the previous list: disabled.
+    assert!(s.run("para.continueNumbering", &json!({})).is_err());
+
+    // 2. Continue Numbering on a restarted/separate list joins it and its following items.
+    let mut s = typed("1. Claim one\n\nIntervening text\nNext claim\nFinal claim");
+    s.sel = crate::Selection { anchor: Pos::body(2, 0), focus: Pos::body(3, 5) };
+    run(&mut s, "para.numbering", json!({}));
+    assert_eq!(labels(&mut s), [Some("1.".into()), None, Some("1.".into()), Some("2.".into())]);
+    s.sel = crate::Selection::caret(Pos::body(2, 0));
+    run(&mut s, "para.continueNumbering", json!({}));
+    assert_eq!(labels(&mut s), [Some("1.".into()), None, Some("2.".into()), Some("3.".into())]);
+    assert_eq!(num_of(&s, 0), num_of(&s, 2));
+    assert_eq!(num_of(&s, 0), num_of(&s, 3));
+
+    // 3. Intervening bullet items are skipped when finding the preceding numbered list.
+    let mut s = typed("1. Claim one\n\n* feature a\nfeature b\n\nClaim two");
+    run(&mut s, "para.continueNumbering", json!({}));
+    assert_eq!(labels(&mut s)[0], Some("1.".into()));
+    assert_eq!(labels(&mut s)[3], Some("2.".into()));
+    assert_eq!(num_of(&s, 0), num_of(&s, 3));
+
+    // 4. Bullet-only preceding list does not enable Continue Numbering.
+    let mut b = typed("* Bullet\n\nPlain");
+    assert!(b.run("para.continueNumbering", &json!({})).is_err());
+
+    // 5. Heading-linked multilevel list is not hijacked by a Normal paragraph.
+    let mut h = self::s();
+    typ(&mut h, "Intro");
+    run(&mut h, "para.heading1", json!({}));
+    run(&mut h, "list.multilevelPreset", json!({"preset": "headings"}));
+    typ(&mut h, "\nBody text");
+    assert!(h.run("para.continueNumbering", &json!({})).is_err());
+
+    // 6. Clicking Numbering after Backspace-unnumbered ListParagraph continuation lines continues the list.
+    let mut bs = typed("1. A widget, comprising:\n\u{8}a first arm; and\na second arm.\nThe widget of claim 1.");
+    run(&mut bs, "para.numbering", json!({}));
+    assert_eq!(labels(&mut bs), [Some("1.".into()), None, None, Some("2.".into())]);
+    assert_eq!(num_of(&bs, 0), num_of(&bs, 3));
+}
+
+#[test]
+fn restart_and_set_numbering_value_with_intervening_text() {
+    let labels = |s: &mut Session| numbers(s).into_iter().map(|(l, _)| l).collect::<Vec<_>>();
+    let num_of = |s: &Session, i: usize| s.doc.para_at(&Pos::body(i, 0)).and_then(|p| p.props.numbering).map(|n| n.num);
+
+    // Continuous list with intervening text between every item: 1., text, 2., text, 3.
+    let mut s = typed("1. One\n\ntext a\n2. Two\n\ntext b\n3. Three");
+    assert_eq!(labels(&mut s), [Some("1.".into()), None, Some("2.".into()), None, Some("3.".into())]);
+    assert_eq!(num_of(&s, 0), num_of(&s, 2));
+    assert_eq!(num_of(&s, 0), num_of(&s, 4));
+
+    // Restart at 1 on item 2 moves both item 2 and item 3 (across text b) to the new restarted list.
+    s.sel = crate::Selection::caret(Pos::body(2, 0));
+    run(&mut s, "para.restartNumbering", json!({}));
+    assert_eq!(labels(&mut s), [Some("1.".into()), None, Some("1.".into()), None, Some("2.".into())]);
+    assert_ne!(num_of(&s, 0), num_of(&s, 2));
+    assert_eq!(num_of(&s, 2), num_of(&s, 4));
+
+    // Continue Numbering on restarted item 2 rejoins both item 2 and item 3 back onto item 1's list.
+    run(&mut s, "para.continueNumbering", json!({}));
+    assert_eq!(labels(&mut s), [Some("1.".into()), None, Some("2.".into()), None, Some("3.".into())]);
+    assert_eq!(num_of(&s, 0), num_of(&s, 2));
+    assert_eq!(num_of(&s, 0), num_of(&s, 4));
+
+    // Set Numbering Value on item 2 updates item 2 and item 3 across intervening text.
+    run(&mut s, "para.setNumberingValue", json!({"value": 10}));
+    assert_eq!(labels(&mut s), [Some("1.".into()), None, Some("10.".into()), None, Some("11.".into())]);
+    assert_eq!(num_of(&s, 2), num_of(&s, 4));
+
+    // Set Numbering Value with continue=true and explicit value on a plain paragraph after a list.
+    let mut adv = typed("1. Claim one\n\nBody\nClaim five");
+    run(&mut adv, "para.setNumberingValue", json!({"continue": true, "value": 5}));
+    assert_eq!(labels(&mut adv), [Some("1.".into()), None, Some("5.".into())]);
+
+    // Advancing on a plain paragraph inserted before later items of the same list renumbers those later items too.
+    let mut mid = typed("1. Claim one\n\nInserted\n2. Later claim");
+    mid.sel = crate::Selection::caret(Pos::body(1, 0));
+    run(&mut mid, "para.setNumberingValue", json!({"continue": true, "value": 5}));
+    assert_eq!(labels(&mut mid), [Some("1.".into()), Some("5.".into()), Some("6.".into())]);
+
+    // Restarting a nested level (level 1) does not reset the enclosing level 0 counter.
+    let mut nested = typed("1. Top one\n\ta\nb\n");
+    run(&mut nested, "para.outdent", json!({}));
+    typ(&mut nested, "Top two");
+    assert_eq!(labels(&mut nested), [Some("1.".into()), Some("a.".into()), Some("b.".into()), Some("2.".into())]);
+    nested.sel = crate::Selection::caret(Pos::body(2, 0));
+    run(&mut nested, "para.restartNumbering", json!({}));
+    assert_eq!(labels(&mut nested), [Some("1.".into()), Some("a.".into()), Some("a.".into()), Some("2.".into())]);
+}
+
+#[test]
+fn continue_numbering_does_not_corrupt_bullets_or_headings() {
+    let labels = |s: &mut Session| numbers(s).into_iter().map(|(l, _)| l).collect::<Vec<_>>();
+    let num_of = |s: &Session, i: usize| s.doc.para_at(&Pos::body(i, 0)).and_then(|p| p.props.numbering).map(|n| n.num);
+
+    // H1a: Continue Numbering on a bullet after a numbered list converts only the selected bullet,
+    // leaving subsequent bullets intact as bullets.
+    let mut b = typed("1. Claim one\n\n* Bullet A\nBullet B\nBullet C");
+    b.sel = crate::Selection::caret(Pos::body(1, 0));
+    run(&mut b, "para.continueNumbering", json!({}));
+    assert_eq!(labels(&mut b), [Some("1.".into()), Some("2.".into()), Some("•".into()), Some("•".into())]);
+    assert_eq!(num_of(&b, 0), num_of(&b, 1));
+    assert_ne!(num_of(&b, 1), num_of(&b, 2));
+    assert_eq!(num_of(&b, 2), num_of(&b, 3));
+
+    // H1b: setNumberingValue(continue: true, value) on a bullet also leaves later bullets intact.
+    let mut b2 = typed("1. Claim one\n\n* Bullet A\nBullet B\n\n2. Claim two");
+    b2.sel = crate::Selection::caret(Pos::body(1, 0));
+    run(&mut b2, "para.setNumberingValue", json!({"continue": true, "value": 5}));
+    assert_eq!(labels(&mut b2), [Some("1.".into()), Some("5.".into()), Some("•".into()), Some("6.".into())]);
+    assert_ne!(num_of(&b2, 1), num_of(&b2, 2));
+
+    // H1c: Continue Numbering on a style-linked Heading 1 after a numbered list converts only that
+    // paragraph and does not rebind subsequent Heading 1 paragraphs across the document.
+    let mut h = self::s();
+    typ(&mut h, "1. Claim one\n\nFirst heading");
+    run(&mut h, "para.heading1", json!({}));
+    run(&mut h, "list.multilevelPreset", json!({"preset": "headings"}));
+    typ(&mut h, "\nSecond heading");
+    run(&mut h, "para.heading1", json!({}));
+    let heading_label_before = labels(&mut h)[2].clone();
+    assert!(heading_label_before.is_some());
+    h.sel = crate::Selection::caret(Pos::body(1, 0));
+    run(&mut h, "para.continueNumbering", json!({}));
+    assert_eq!(labels(&mut h)[0], Some("1.".into()));
+    assert_eq!(labels(&mut h)[1], Some("2.".into()));
+    assert_eq!(num_of(&h, 0), num_of(&h, 1));
+    assert_eq!(h.doc.para_at(&Pos::body(2, 0)).unwrap().props.numbering, None, "subsequent heading keeps style-linked numbering");
+    assert_ne!(
+        h.doc.styles.resolve_para(&h.doc.para_at(&Pos::body(2, 0)).unwrap().props).numbering.map(|n| n.num),
+        num_of(&h, 0),
+        "subsequent heading is not hijacked into the regular list"
+    );
+
+    // H1d: setNumberingValue(continue: true, value) on a style-linked Heading 1 also leaves
+    // subsequent Heading 1 paragraphs intact while still advancing trailing items of the regular list.
+    let mut h2 = self::s();
+    typ(&mut h2, "1. Claim one\n\nFirst heading");
+    run(&mut h2, "para.heading1", json!({}));
+    run(&mut h2, "list.multilevelPreset", json!({"preset": "headings"}));
+    typ(&mut h2, "\nSecond heading");
+    run(&mut h2, "para.heading1", json!({}));
+    typ(&mut h2, "\n");
+    run(&mut h2, "para.style", json!({"style": "Normal"}));
+    typ(&mut h2, "2. Claim two");
+    h2.sel = crate::Selection::caret(Pos::body(1, 0));
+    run(&mut h2, "para.setNumberingValue", json!({"continue": true, "value": 5}));
+    assert_eq!(labels(&mut h2)[0], Some("1.".into()));
+    assert_eq!(labels(&mut h2)[1], Some("5.".into()));
+    assert_eq!(h2.doc.para_at(&Pos::body(2, 0)).unwrap().props.numbering, None, "second heading keeps style-linked numbering");
+    assert_eq!(labels(&mut h2)[3], Some("6.".into()), "trailing item of the regular list advances from 5");
+}
+
+#[test]
+fn set_numbering_value_start_new_list_does_not_renumber_prior_list() {
+    let labels = |s: &mut Session| numbers(s).into_iter().map(|(l, _)| l).collect::<Vec<_>>();
+    let abs_of = |s: &Session, i: usize| {
+        let num = s.doc.para_at(&Pos::body(i, 0))?.props.numbering?.num;
+        s.doc.numbering.num(num).map(|n| n.abstract_id)
+    };
+
+    // M1a: Start new list at 10 on an intervening plain paragraph leaves later items of the prior list untouched.
+    let mut s = typed("1. A\nB\n\nIntervening\n3. C");
+    assert_eq!(labels(&mut s), [Some("1.".into()), Some("2.".into()), None, Some("3.".into())]);
+    s.sel = crate::Selection::caret(Pos::body(2, 0));
+    run(&mut s, "para.setNumberingValue", json!({"value": 10}));
+    assert_eq!(labels(&mut s), [Some("1.".into()), Some("2.".into()), Some("10.".into()), Some("3.".into())]);
+    assert_ne!(abs_of(&s, 0), abs_of(&s, 2), "new list uses an independent AbstractNum");
+    assert_eq!(abs_of(&s, 0), abs_of(&s, 3), "prior list retains its original AbstractNum");
+
+    // M1b: Start new list at 1 on an intervening plain paragraph also leaves later items at 3.
+    let mut s2 = typed("1. A\nB\n\nIntervening\n3. C");
+    s2.sel = crate::Selection::caret(Pos::body(2, 0));
+    run(&mut s2, "para.setNumberingValue", json!({"value": 1}));
+    assert_eq!(labels(&mut s2), [Some("1.".into()), Some("2.".into()), Some("1.".into()), Some("3.".into())]);
+
+    // M1c: Multi-paragraph selection on intervening plain paragraphs creates one independent list for all selected items.
+    let mut m = typed("1. A\n\nPlain one\nPlain two\n2. B");
+    assert_eq!(labels(&mut m), [Some("1.".into()), None, None, Some("2.".into())]);
+    m.sel = crate::Selection { anchor: Pos::body(1, 0), focus: Pos::body(2, 5) };
+    run(&mut m, "para.setNumberingValue", json!({"value": 10}));
+    assert_eq!(labels(&mut m), [Some("1.".into()), Some("10.".into()), Some("11.".into()), Some("2.".into())]);
+    assert_ne!(abs_of(&m, 0), abs_of(&m, 1));
+    assert_eq!(abs_of(&m, 1), abs_of(&m, 2));
+    assert_eq!(abs_of(&m, 0), abs_of(&m, 3));
+}
+
+#[test]
+fn continue_list_autoformat_tables_and_internal_spaces() {
+    use wordcraft_doc::Path;
+    let labels = |s: &mut Session| numbers(s).into_iter().map(|(l, _)| l).collect::<Vec<_>>();
+
+    // M2a: Prose with internal spaces does not accidentally trigger continuation on a "%1." list.
+    let mut prose = typed("1. First\n\nSome text. More words");
+    assert_eq!(labels(&mut prose), [Some("1.".into()), None]);
+
+    // M2b: Backward/forward zero-allocation walk handles table cells in exact document order.
+    let mut tbl = self::s();
+    run(&mut tbl, "insert.table", json!({"rows": 2, "cols": 2}));
+    tbl.sel = crate::Selection::caret(Pos::new(StoryRef::Body, Path(vec![0, 0, 0, 0]), 0));
+    typ(&mut tbl, "1. Cell one");
+    tbl.sel = crate::Selection::caret(Pos::new(StoryRef::Body, Path(vec![0, 0, 1, 0]), 0));
+    typ(&mut tbl, "Intervening cell");
+    tbl.sel = crate::Selection::caret(Pos::new(StoryRef::Body, Path(vec![0, 1, 0, 0]), 0));
+    typ(&mut tbl, "2. Cell two");
+    let num00 = tbl.doc.para(StoryRef::Body, &Path(vec![0, 0, 0, 0])).and_then(|p| p.props.numbering).map(|n| n.num);
+    let num10 = tbl.doc.para(StoryRef::Body, &Path(vec![0, 1, 0, 0])).and_then(|p| p.props.numbering).map(|n| n.num);
+    assert!(num00.is_some_and(|n| n != 0));
+    assert_eq!(num00, num10, "typing '2. ' in a later table cell continues cell (0,0)'s list");
+    assert_eq!(tbl.doc.para(StoryRef::Body, &Path(vec![0, 1, 0, 0])).unwrap().text, "Cell two");
+    assert_eq!(crate::cmd::para::caret_list_number_info(&tbl).map(|i| i.current_value), Some(2));
+
+    // Continuing in the body paragraph after the table finds the table's preceding list too.
+    tbl.sel = crate::Selection::caret(Pos::body(1, 0));
+    typ(&mut tbl, "3. After table");
+    let num_after = tbl.doc.para_at(&Pos::body(1, 0)).and_then(|p| p.props.numbering).map(|n| n.num);
+    assert_eq!(num00, num_after, "typing '3. ' after table continues the table's list");
+    assert_eq!(tbl.doc.para_at(&Pos::body(1, 0)).unwrap().text, "After table");
+    assert_eq!(crate::cmd::para::caret_list_number_info(&tbl).map(|i| i.current_value), Some(3));
+}

@@ -336,7 +336,10 @@ pub(super) fn home(row: &mut RibbonRow<'_>, app: &mut WordApp) {
                                 MenuItem::command(CommandRef::with_params("para.numbering", json!({"kind": k}))).label(tl!(l).to_string()).show(ui);
                             }
                             Divider::horizontal().show(ui);
+                            MenuItem::command(CommandRef::new("para.continueNumbering")).label(tl!("Continue Numbering").to_string()).show(ui);
                             MenuItem::command(CommandRef::new("para.restartNumbering")).label(tl!("Restart at 1").to_string()).show(ui);
+                            MenuItem::command(CommandRef::new("para.setNumberingValue")).label(tl!("Set Numbering Value…").to_string()).show(ui);
+                            Divider::horizontal().show(ui);
                             MenuItem::command(CommandRef::with_params("para.numbering", json!({"off": true})))
                                 .label(tl!("None").to_string())
                                 .show(ui);

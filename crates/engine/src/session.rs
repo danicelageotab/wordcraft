@@ -241,11 +241,9 @@ pub struct Session {
     /// Password, `file.encrypt`); `None` saves them unencrypted. Kept from a password-protected
     /// file that was opened, cleared when the document is replaced.
     pub password: Option<crate::io::Password>,
-    /// The recovery worker every open document's copy is kept through (desktop hosts only).
-    #[cfg(not(target_arch = "wasm32"))]
+    /// The recovery worker every open document's copy is kept through (desktop or browser host).
     pub(crate) recovery: Option<crate::recovery::Recovery>,
     /// The active document's recovery copy.
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) recovery_slot: crate::recovery::Slot,
     /// More pictures and shapes selected along with the one the selection holds (Shift+click),
     /// for Group. Cleared by any edit or selection change other than adding to it.

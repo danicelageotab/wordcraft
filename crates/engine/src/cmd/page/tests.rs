@@ -433,3 +433,38 @@ fn page_number_format_keeps_or_clears_the_start() {
     assert_eq!(back["pageNumFormat"], "decimal");
     assert_eq!(back["pageNumStart"], 1);
 }
+
+#[test]
+fn insert_section_break_creates_all_four_kinds_and_undoes() {
+    for (params, want) in [
+        (json!({}), SectionStart::NextPage),
+        (json!({"kind": "nextPage"}), SectionStart::NextPage),
+        (json!({"kind": "continuous"}), SectionStart::Continuous),
+        (json!({"kind": "evenPage"}), SectionStart::EvenPage),
+        (json!({"kind": "oddPage"}), SectionStart::OddPage),
+    ] {
+        let mut s = Session::new(wordcraft_doc::Document::from_text("one\ntwo"));
+        s.run("insert.sectionBreak", &params).unwrap();
+        assert_eq!(s.doc.sections().len(), 2, "{params}");
+        assert_eq!(s.doc.last_section.start, want, "{params}");
+        s.run("edit.undo", &json!({})).unwrap();
+        assert_eq!(s.doc.sections().len(), 1, "undo removes break for {params}");
+    }
+    let mut s = Session::new(wordcraft_doc::Document::from_text("one"));
+    assert!(s.run("insert.sectionBreak", &json!({"kind": "page"})).is_err());
+}
+
+#[test]
+fn insert_section_break_is_disabled_outside_main_body() {
+    let mut s = Session::new(wordcraft_doc::Document::from_text("one"));
+    assert_eq!(s.why_disabled("insert.sectionBreak"), None);
+
+    s.run("insert.table", &json!({"rows": 1, "cols": 1})).unwrap();
+    assert_eq!(s.why_disabled("insert.sectionBreak"), Some("section breaks go in the main text"));
+    assert!(s.run("insert.sectionBreak", &json!({})).is_err());
+
+    let mut s = Session::new(wordcraft_doc::Document::from_text("one"));
+    s.run("insert.header", &json!({"text": "Top"})).unwrap();
+    assert_eq!(s.why_disabled("insert.sectionBreak"), Some("section breaks go in the main text"));
+    assert!(s.run("insert.sectionBreak", &json!({})).is_err());
+}

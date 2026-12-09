@@ -158,7 +158,7 @@ fn cross_reference_dialog_lists_targets_and_inserts_a_ref_field() {
 fn cross_reference_dialog_offers_custom_caption_labels() {
     let mut a = app("Rock\nSee ");
     let types = |a: &WordApp| ref_types(a).into_iter().map(|(v, _)| v).collect::<Vec<_>>();
-    assert_eq!(types(&a), ["heading", "bookmark", "equation", "figure", "table"]);
+    assert_eq!(types(&a), ["numberedItem", "heading", "bookmark", "equation", "figure", "table"]);
     // Made in the Caption dialog but not used yet: listed, with nothing to pick.
     a.ui.caption_labels.push("Plate".into());
     assert!(types(&a).contains(&"label:Plate".to_string()));
@@ -212,6 +212,45 @@ fn cross_reference_dialog_inserts_a_reference_to_a_custom_label() {
     let text = h.state().session.doc.plain_text(StoryRef::Body);
     assert!(text.ends_with("See Specimen I: A rock"), "{text}");
     assert!(instrs(h.state()).iter().any(|i| i.starts_with("REF _Ref")), "{:?}", instrs(h.state()));
+}
+
+/// GEOAPP-1992: Reference type "Numbered item" lists numbered list items (excluding bullets),
+/// defaults to Paragraph number (`\r`), and Insert places a `REF _Ref… \r \h` field.
+#[test]
+fn cross_reference_dialog_inserts_a_reference_to_a_numbered_item() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::Queryable;
+    use std::sync::Arc;
+    use wordcraft_doc::props::NumRef;
+    use wordcraft_doc::{Document, ListKind, Path};
+
+    let mut doc = Document::from_text("A widget comprising a foo.\nThe widget of claim ");
+    let list = Arc::make_mut(&mut doc.numbering).add_list(ListKind::Numbered);
+    doc.para_mut(StoryRef::Body, &Path::top(0)).unwrap().props.numbering = Some(NumRef { num: list, level: 0 });
+    doc.para_mut(StoryRef::Body, &Path::top(1)).unwrap().props.numbering = Some(NumRef { num: list, level: 0 });
+    let mut a = WordApp::new(Session::new(doc), Services::default());
+    a.run("caret.docEnd", json!({})).unwrap();
+    let form = CrossRefForm::read(&a, "numberedItem");
+    assert_eq!(form.show, "number");
+    assert_eq!(form.targets, vec!["1. A widget comprising a foo.".to_string(), "2. The widget of claim".to_string()]);
+    assert_eq!(form.selected, Some(0));
+    open_form(&mut a, None, form);
+    let mut h = crate::test_harness::builder().with_size(vec2(1440.0, 900.0)).build_ui_state(
+        |ui, app: &mut WordApp| {
+            let ctx = ui.ctx().clone();
+            app.logic(&ctx);
+            app.ui(ui);
+        },
+        a,
+    );
+    h.run_steps(4);
+    h.get_by_role_and_label(Role::Dialog, "Cross-reference");
+    h.get_all_by_role_and_label(Role::Button, "Insert").last().expect("the dialog's Insert button").click();
+    h.run_steps(3);
+    assert!(!is_open::<CrossRefForm>(h.state()), "Insert closes the dialog");
+    let text = h.state().session.doc.plain_text(StoryRef::Body);
+    assert!(text.ends_with("The widget of claim 1"), "{text}");
+    assert!(instrs(h.state()).iter().any(|i| i.starts_with("REF _Ref") && i.ends_with("\\r \\h")), "{:?}", instrs(h.state()));
 }
 
 /// #402: Mark Entry opens with the selection; Insert Index opens with Word's defaults and

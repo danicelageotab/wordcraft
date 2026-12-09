@@ -33,6 +33,9 @@ pub fn specs() -> Vec<CommandSpec> {
             type_text(s, "\u{000C}")?;
             sel_result(s)
         }),
+        CommandSpec::new("insert.sectionBreak", "Section Break", "Insert › Pages", super::page::section_break)
+            .params(r#"{"kind"?: "nextPage|continuous|evenPage|oddPage"} (default: nextPage)"#)
+            .when(super::page::section_break_disabled),
         CommandSpec::new("insert.blankPage", "Blank Page", "Insert › Pages", |s, _| {
             type_text(s, "\u{000C}")?;
             let at = s.sel.focus.clone();

@@ -722,6 +722,23 @@ fn column_widths(v: &Value, tw: f32) -> Result<Vec<(f32, f32)>, CmdError> {
     Ok(out)
 }
 
+pub(super) fn section_break_disabled(s: &Session) -> Option<&'static str> {
+    let (at, _) = s.sel.ordered();
+    (at.story != wordcraft_doc::StoryRef::Body || at.path.depth() > 0).then_some("section breaks go in the main text")
+}
+
+pub(super) fn section_break(s: &mut Session, v: &Value) -> CmdResult {
+    let kind = p::str(v, "kind").unwrap_or("nextPage");
+    let start = match kind {
+        "nextPage" => SectionStart::NextPage,
+        "continuous" => SectionStart::Continuous,
+        "evenPage" => SectionStart::EvenPage,
+        "oddPage" => SectionStart::OddPage,
+        x => return Err(CmdError::Params(format!("unknown section break `{x}`"))),
+    };
+    insert_section_break(s, start)
+}
+
 fn breaks(s: &mut Session, v: &Value) -> CmdResult {
     let kind = p::str(v, "kind").unwrap_or("page");
     let start = match kind {
@@ -736,13 +753,17 @@ fn breaks(s: &mut Session, v: &Value) -> CmdResult {
         "oddPage" => SectionStart::OddPage,
         x => return Err(CmdError::Params(format!("unknown break `{x}`"))),
     };
+    insert_section_break(s, start)
+}
+
+fn insert_section_break(s: &mut Session, start: SectionStart) -> CmdResult {
     // A section break goes just before the selection and never replaces it, as in Word (#852:
     // selected text was deleted, so the first section lost its text).
+    if let Some(reason) = section_break_disabled(s) {
+        return Err(CmdError::Failed(reason.into()));
+    }
     let old = s.sel.clone();
     let (at, end) = old.ordered();
-    if at.story != wordcraft_doc::StoryRef::Body || at.path.depth() > 0 {
-        return Err(CmdError::Failed("section breaks go in the main text".into()));
-    }
     // Section break: the paragraph before the caret ends a section with the current props; the
     // new section (after) takes them too and starts as requested.
     s.sel = Selection::caret(at.clone());

@@ -50,14 +50,31 @@ pub(crate) fn help_entries(app: &WordApp) -> Vec<HelpEntry> {
         .all()
         .iter()
         .filter(|c| !crate::dialogs::NOT_IN_SEARCH.contains(&c.id))
-        .map(|c| {
-            let command =
-                if c.id == "view.paperColor" { CommandRef::with_params("file.options", json!({"pane": "general"})) } else { CommandRef::new(c.id) };
-            let entry = HelpEntry::new(command, tl!(c.label).to_string()).with_english(c.label.to_string());
-            match crate::app::command_board::location_path(c.location) {
+        .flat_map(|c| {
+            let path = crate::app::command_board::location_path(c.location);
+            let with_path = |entry: HelpEntry| match path.clone() {
                 Some(path) => entry.with_path(path.into_iter().map(|part| tl!(part).to_string())),
                 None => entry,
+            };
+            if c.id == "insert.sectionBreak" {
+                return [
+                    ("Section Break (Next Page)", "nextPage"),
+                    ("Section Break (Continuous)", "continuous"),
+                    ("Section Break (Even Page)", "evenPage"),
+                    ("Section Break (Odd Page)", "oddPage"),
+                ]
+                .into_iter()
+                .map(|(label, kind)| {
+                    with_path(
+                        HelpEntry::new(CommandRef::with_params("insert.sectionBreak", json!({"kind": kind})), tl!(label).to_string())
+                            .with_english(label.to_string()),
+                    )
+                })
+                .collect::<Vec<_>>();
             }
+            let command =
+                if c.id == "view.paperColor" { CommandRef::with_params("file.options", json!({"pane": "general"})) } else { CommandRef::new(c.id) };
+            vec![with_path(HelpEntry::new(command, tl!(c.label).to_string()).with_english(c.label.to_string()))]
         })
         .collect()
 }

@@ -61,6 +61,16 @@ pub(super) fn insert(row: &mut RibbonRow<'_>, app: &mut WordApp) {
                 .icon(IconId::new("pageBreak"))
                 .show(ui);
         });
+        menu_button(
+            ui,
+            Button::new(crate::tl!("Section\nBreak"))
+                .icon(crate::icons::spec("breaks"))
+                .tooltip(crate::tl!("Section Break"))
+                .arrangement(Arrangement::Stacked),
+            crate::tl!("Section Break"),
+            Some("insert.sectionBreak"),
+            |ui, _| super::layout::section_break_items(ui),
+        );
     });
     row.group(RibbonGroup::new("Tables", crate::tl!("Tables"), IconId::new("table").into()), |ui| {
         let closed = menu_button(

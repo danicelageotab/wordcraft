@@ -152,9 +152,15 @@ pub fn show(app: &mut WordApp, ui: &mut Ui) -> RibbonOutput<String> {
         Entry::new(CommandRef::with_params("review.trackChanges", json!({"value": true})), tl!("Reviewing — edits become suggestions").to_string())
             .checked(track),
     ];
+    // The ribbon's own collapse button (GEOAPP-1999): one press gives the group row's height back to the page and the
+    // tabs stay, so the room can be won back without knowing Ctrl+F1 (⌘⌥R) or a double click on a tab.
+    let collapsed_now = app.ui.ribbon_collapsed;
+    let (collapse_label, collapse_icon) =
+        if collapsed_now { (tl!("Show the Ribbon"), "chevronDown") } else { (tl!("Collapse the Ribbon"), "chevronUp") };
     let ends = [
-        // The strip lays these out start to end, so Share, the old strip's outermost button, comes last. Comments and
-        // Editing are plain (ghost) buttons, as in v0.18.1; Share is a filled accent button.
+        // The strip lays these out start to end and shortens them last to first on narrow widths, so Collapse sits
+        // outermost and drops its label to a chevron before Share, Editing or Comments shrink. Comments, Editing and
+        // Collapse are plain (ghost) buttons, as in v0.18.1; Share is a filled accent button.
         StripEnd::command(tl!("Comments").to_string(), IconSpec::svg(IconId::new("comment")), CommandRef::new("view.commentsPane")),
         StripEnd::menu(editing_label.to_string(), IconSpec::svg(IconId::new("wordcraft.pencil")), &modes),
         StripEnd::command(
@@ -163,6 +169,7 @@ pub fn show(app: &mut WordApp, ui: &mut Ui) -> RibbonOutput<String> {
             CommandRef::with_params("ui.backstage", json!({"value": true, "page": "export"})),
         )
         .variant(Variant::PRIMARY),
+        StripEnd::command(collapse_label.to_string(), IconSpec::svg(IconId::new(collapse_icon)), CommandRef::new("ui.collapseRibbon")),
     ];
     // The context menu's body captures these, never `app`, which the row body borrows.
     let qat: Vec<String> = app.session.ribbon.qat().into_iter().map(str::to_string).collect();
@@ -172,7 +179,7 @@ pub fn show(app: &mut WordApp, ui: &mut Ui) -> RibbonOutput<String> {
     let out = Ribbon::new(tl!("Ribbon").to_string(), &tabs, Bind::given(app.ui.tab.clone()))
         .trailing(&ends)
         .minimised(Bind::bound(&mut collapsed))
-        .context_menu(&mut |ui, request, _| context_menu::rows(ui, request, &qat, qat_shown))
+        .context_menu(&mut |ui, request, _| context_menu::rows(ui, request, &qat, qat_shown, collapsed_now))
         // Large icons 36 points square and every other icon 17 (`RIBBON_LOOK`), and the dialog
         // launcher as a small corner arrow, as the old ribbon drew it.
         .look(RIBBON_LOOK)

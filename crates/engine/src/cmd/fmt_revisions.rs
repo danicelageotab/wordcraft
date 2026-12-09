@@ -411,12 +411,17 @@ pub fn resolve_para(p: &mut ParaProps, accept: bool) {
 /// Accept or reject every table, row, cell and section change in `blocks` (paragraph changes
 /// are resolved with their text).
 pub fn resolve_containers(blocks: &mut Blocks, accept: bool, depth: usize) {
-    if depth > MAX_DEPTH {
+    resolve_containers_filtered(blocks, accept, true, true, depth);
+}
+
+/// Like [`resolve_containers`], resolving only insertions/deletions and/or formatting changes.
+pub fn resolve_containers_filtered(blocks: &mut Blocks, accept: bool, insertions_deletions: bool, formatting: bool, depth: usize) {
+    if depth > MAX_DEPTH || (!insertions_deletions && !formatting) {
         return;
     }
     for b in blocks.iter_mut() {
         let needs = match &**b {
-            Block::Para(p) => p.section.as_ref().is_some_and(|s| s.fmt_change.is_some()),
+            Block::Para(p) => formatting && p.section.as_ref().is_some_and(|s| s.fmt_change.is_some()),
             Block::Table(_) => true,
         };
         if !needs {
@@ -430,9 +435,11 @@ pub fn resolve_containers(blocks: &mut Blocks, accept: bool, depth: usize) {
                 }
             }
             Block::Table(t) => {
-                resolve_table(t, accept);
-                let drop_row = |r: &Row| (r.props.del.is_some() && accept) || (r.props.ins.is_some() && !accept);
-                let drop_cell = |c: &Cell| (c.props.del.is_some() && accept) || (c.props.ins.is_some() && !accept);
+                if formatting {
+                    resolve_table(t, accept);
+                }
+                let drop_row = |r: &Row| insertions_deletions && ((r.props.del.is_some() && accept) || (r.props.ins.is_some() && !accept));
+                let drop_cell = |c: &Cell| insertions_deletions && ((c.props.del.is_some() && accept) || (c.props.ins.is_some() && !accept));
                 let mut r = 0;
                 while r < t.rows.len() {
                     if drop_row(&t.rows[r]) {
@@ -440,17 +447,25 @@ pub fn resolve_containers(blocks: &mut Blocks, accept: bool, depth: usize) {
                         continue;
                     }
                     let row = &mut t.rows[r];
-                    row.props.ins = None;
-                    row.props.del = None;
-                    resolve_row(row, accept);
+                    if insertions_deletions {
+                        row.props.ins = None;
+                        row.props.del = None;
+                    }
+                    if formatting {
+                        resolve_row(row, accept);
+                    }
                     row.cells.retain_mut(|c| {
                         if drop_cell(c) {
                             return false;
                         }
-                        c.props.ins = None;
-                        c.props.del = None;
-                        resolve_cell(c, accept);
-                        resolve_containers(&mut c.blocks, accept, depth + 1);
+                        if insertions_deletions {
+                            c.props.ins = None;
+                            c.props.del = None;
+                        }
+                        if formatting {
+                            resolve_cell(c, accept);
+                        }
+                        resolve_containers_filtered(&mut c.blocks, accept, insertions_deletions, formatting, depth + 1);
                         true
                     });
                     if t.rows[r].cells.is_empty() {

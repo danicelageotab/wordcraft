@@ -52,10 +52,18 @@ impl Session {
     ///
     /// A command that changes nothing is not an edit: it adds no undo step, marks no
     /// unsaved changes, forces no relayout and leaves the redo stack alone (#23).
-    fn unchanged(&self, doc: &Document, sel: &Selection, column: &Option<ColumnBlock>, pending: &Option<CharProps>) -> bool {
+    fn unchanged(
+        &self,
+        doc: &Document,
+        sel: &Selection,
+        column: &Option<ColumnBlock>,
+        list_label: &Option<super::ListLabelSelection>,
+        pending: &Option<CharProps>,
+    ) -> bool {
         doc.same_content(&self.doc)
             && *sel == self.sel
             && *column == self.column
+            && *list_label == self.list_label
             && *pending == self.pending
             && !self.md_source.as_ref().is_some_and(|src| src.is_pending())
     }
@@ -65,6 +73,14 @@ impl Session {
     fn forget_review_style(&mut self, id: &str, mutates: bool) {
         if (mutates && !matches!(id, "review.accept" | "review.reject")) || id.starts_with("caret.") || id.starts_with("select.") {
             self.review_style = None;
+        }
+    }
+
+    /// A list-label selection stays active across Font formatting commands so the user can apply
+    /// Bold, Italic, Color, Size, etc. in sequence; any other edit, caret move or selection drops it.
+    fn forget_list_label(&mut self, id: &str, mutates: bool) {
+        if (mutates && !id.starts_with("format.")) || id.starts_with("caret.") || (id.starts_with("select.") && id != "select.listLabel") {
+            self.list_label = None;
         }
     }
 
@@ -117,6 +133,7 @@ impl Session {
         let reg = self.registry.clone();
         let Some(spec) = reg.get(id) else { return Err(CmdError::Unknown(id.to_string())) };
         self.forget_review_style(id, spec.mutates);
+        self.forget_list_label(id, spec.mutates);
         let join = join
             || (equation_join && matches!(id, "equation.type" | "equation.backspace"))
             || (id == "text.insert" && ime_text_join.as_ref().is_some_and(|sel| sel == &self.sel));
@@ -172,6 +189,7 @@ impl Session {
                 self.typing_open,
                 self.undo_evicted,
                 self.column.clone(),
+                self.list_label.clone(),
             ))
         } else {
             None
@@ -305,7 +323,7 @@ impl Session {
                     self.bib_style = bib_style;
                     self.merge.preview = merge_preview;
                 }
-                if let Some((d, s, h, r, t, ev, c)) = before_doc {
+                if let Some((d, s, h, r, t, ev, c, ll)) = before_doc {
                     self.doc = d;
                     self.sel = s;
                     self.hf_return = hf_return_before;
@@ -315,6 +333,7 @@ impl Session {
                     // The steps the command pushed out are back, so they no longer count as gone.
                     self.undo_evicted = ev;
                     self.column = c;
+                    self.list_label = ll;
                     // Its step is gone with them: its undo group has none to merge into.
                     if pushed {
                         self.join_anchor = false;
@@ -382,8 +401,8 @@ impl Session {
             // it, and `document_id` catches any other that does (through
             // `set_document`, which starts a new history the old one must not overwrite).
             let unchanged = |s: &Session| match (before_doc, pending_before) {
-                (Some((doc, sel, _, _, _, _, column)), Some(pending)) => {
-                    !replaces_document && s.document_id == document_id_before && s.unchanged(doc, sel, column, pending)
+                (Some((doc, sel, _, _, _, _, column, list_label)), Some(pending)) => {
+                    !replaces_document && s.document_id == document_id_before && s.unchanged(doc, sel, column, list_label, pending)
                 }
                 _ => false,
             };
@@ -407,7 +426,7 @@ impl Session {
                 // they were, so the redo stack survives and no step is evicted. The
                 // group it belonged to is left without a step of its own, so the next
                 // command in it starts one.
-                if let Some((_, _, history, redo, typing_open, evicted, _)) = before_doc {
+                if let Some((_, _, history, redo, typing_open, evicted, _, _)) = before_doc {
                     self.history = history.clone();
                     self.redo = redo.clone();
                     self.typing_open = *typing_open;
@@ -535,7 +554,7 @@ impl Session {
                     for d in opened {
                         let _ = self.close_document(d);
                     }
-                    if let Some((d, s, h, r, t, ev, c)) = before_doc {
+                    if let Some((d, s, h, r, t, ev, c, ll)) = before_doc {
                         self.doc = d;
                         self.sel = s;
                         self.history = h;
@@ -543,6 +562,7 @@ impl Session {
                         self.typing_open = t;
                         self.undo_evicted = ev;
                         self.column = c;
+                        self.list_label = ll;
                     }
                     // The command failed, so the tracked move it would have dropped is still
                     // there: the paste after it is a move, as it was before the command.

@@ -106,6 +106,10 @@ pub struct ViewState {
     /// carries it to the window.
     #[serde(default)]
     pub full_screen: bool,
+    /// View › Window › Split (Ctrl+Alt+S): two stacked views of the same document, each with
+    /// its own scroll position.
+    #[serde(default)]
+    pub split: bool,
 }
 
 /// Where the Styles pane sits (`view.stylesPaneDock`, #1756).
@@ -218,6 +222,7 @@ impl Default for ViewState {
             outline: Default::default(),
             design_mode: false,
             full_screen: false,
+            split: false,
         }
     }
 }

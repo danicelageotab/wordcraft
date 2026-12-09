@@ -84,6 +84,7 @@ impl Session {
             column,
             column_mode,
             widened,
+            list_label,
             edit_marks,
             go_back_step,
         } = DocState::new(doc, 1, ViewState::default());
@@ -178,6 +179,7 @@ impl Session {
             column,
             column_mode,
             widened,
+            list_label,
             edit_marks,
             go_back_step,
             others: Vec::new(),

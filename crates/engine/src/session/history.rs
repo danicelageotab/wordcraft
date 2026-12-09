@@ -16,6 +16,7 @@ impl Session {
             pending: self.pending.clone(),
             pending_at: self.pending_at.clone(),
             column: self.column.clone(),
+            list_label: self.list_label.clone(),
         }));
         if self.history.len() > MAX_UNDO {
             self.history.remove(0);
@@ -42,6 +43,7 @@ impl Session {
             pending: self.pending.clone(),
             pending_at: self.pending_at.clone(),
             column: None,
+            list_label: None,
         }));
         if self.history.len() > MAX_UNDO {
             self.history.remove(0);
@@ -220,6 +222,7 @@ impl Session {
             pending: std::mem::replace(&mut self.pending, u.pending),
             pending_at: std::mem::replace(&mut self.pending_at, u.pending_at),
             column: std::mem::replace(&mut self.column, u.column),
+            list_label: std::mem::replace(&mut self.list_label, u.list_label),
         };
         self.redo.push(Arc::new(cur));
         // Undo swaps the whole body back: a composition belongs to the text it showed.
@@ -247,6 +250,7 @@ impl Session {
             pending: std::mem::replace(&mut self.pending, u.pending),
             pending_at: std::mem::replace(&mut self.pending_at, u.pending_at),
             column: std::mem::replace(&mut self.column, u.column),
+            list_label: std::mem::replace(&mut self.list_label, u.list_label),
         };
         self.history.push(Arc::new(cur));
         self.note_body_replaced();

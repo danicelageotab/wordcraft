@@ -295,6 +295,28 @@ impl WordApp {
             self.saves_in_flight.push(SaveInFlight { ticket, name: name.clone(), document, marked_saved, rev, undo_stamp, recent_bytes });
             return Ok(json!({"downloaded": name, "bytes": len, "pendingSave": pending}));
         }
+        if self.browser_saves() && id == "file.printPdf" {
+            let name = params.get("path").and_then(Value::as_str).map(str::to_string).unwrap_or_else(|| self.web_save_name(id));
+            // Inspect only the suffix bytes: no full-name allocation or UTF-8 slicing.
+            let has_pdf_suffix = name.as_bytes().last_chunk::<4>().is_some_and(|suffix| suffix.eq_ignore_ascii_case(b".pdf"));
+            let name = if has_pdf_suffix { name } else { format!("{name}.pdf") };
+            let (bytes, plan) = self.session.print_pdf(&params).map_err(|e| e.to_string())?;
+            let len = bytes.len();
+            let request = PickRequest::save("export").file_name(name.clone()).suggested_extension("pdf").save_as(false);
+            let ticket = self.host.files().save(request, bytes);
+            let document = self.session.document_id();
+            let rev = self.session.rev();
+            let pending = ticket.0;
+            self.saves_in_flight.push(SaveInFlight { ticket, name: name.clone(), document, marked_saved: false, rev, undo_stamp: None });
+            return Ok(json!({
+                "downloaded": name,
+                "pages": plan.pages.len(),
+                "chosen": plan.chosen,
+                "copies": plan.copies,
+                "bytes": len,
+                "pendingSave": pending,
+            }));
+        }
         let document = self.session.document_id();
         let body_epoch = self.session.ime_body_epoch();
         let math_session = self.session.math.as_ref().map(|m| m.session);
@@ -752,7 +774,13 @@ impl WordApp {
             }
             "ui.paneDock" => return Some(panes::dock_command(self, p)),
             "ui.collapseRibbon" => {
-                self.ui.ribbon_collapsed = !self.ui.ribbon_collapsed;
+                // Ctrl+F1 (⌘⌥R), a double click on a tab, the strip's collapse button and the ribbon's right-click
+                // menu: `value` true collapses the ribbon to its tabs, false shows it again; no value toggles it.
+                match p.get("value") {
+                    None => self.ui.ribbon_collapsed = !self.ui.ribbon_collapsed,
+                    Some(Value::Bool(on)) => self.ui.ribbon_collapsed = *on,
+                    Some(_) => return Some(Err("`value` must be true or false".into())),
+                }
                 json!({"collapsed": self.ui.ribbon_collapsed})
             }
             "ui.focusRibbon" => {
@@ -1325,6 +1353,7 @@ fn input_dialog_other(id: &str, params: &Value) -> Option<&'static str> {
         "fields.setCode" if !has_value(params, "code") => Some("editFieldCode"),
         "picture.size" if no_settings(params) => Some("pictureSize"),
         "list.define" if params.get("levels").is_none() => Some("defineList"),
+        "para.setNumberingValue" if no_settings(params) => Some("setNumberingValue"),
         "review.trackingOptions" if no_settings(params) => Some("trackChangesOptions"),
         "review.compare" if !has_value(params, "path") && !has_value(params, "text") => Some("compare"),
         "review.combine" if !has_value(params, "path") && !has_value(params, "text") => Some("combine"),

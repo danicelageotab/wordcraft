@@ -982,3 +982,112 @@ fn a_ref_bookmark_before_a_page_break_reads_the_heading_page() {
     crate::cmd::references::update_fields_in(&mut s, true).unwrap();
     assert_eq!(pageref(&s).1, "2");
 }
+
+#[test]
+fn cross_reference_to_numbered_list_items_updates_and_roundtrips() {
+    use std::sync::Arc;
+    use wordcraft_doc::props::NumRef;
+    use wordcraft_doc::{Document, ListKind};
+
+    let mut doc = Document::from_text("Plain intro\nBullet item\nA widget: base claim.\nThe widget of claim ");
+    let numbering = Arc::make_mut(&mut doc.numbering);
+    let bullet = numbering.add_list(ListKind::Bullet);
+    let claims = numbering.add_list(ListKind::Numbered);
+    doc.para_mut(StoryRef::Body, &Path::top(1)).unwrap().props.numbering = Some(NumRef { num: bullet, level: 0 });
+    doc.para_mut(StoryRef::Body, &Path::top(2)).unwrap().props.numbering = Some(NumRef { num: claims, level: 0 });
+    doc.para_mut(StoryRef::Body, &Path::top(3)).unwrap().props.numbering = Some(NumRef { num: claims, level: 0 });
+
+    let mut s = Session::new(doc);
+    // Only numbered items are listed (unnumbered paragraphs and bullets are excluded).
+    assert_eq!(
+        s.run("insert.crossReference", &json!({"to": "numberedItem"})).unwrap(),
+        json!(["1. A widget: base claim.", "2. The widget of claim"])
+    );
+    s.run("caret.docEnd", &json!({})).unwrap();
+    // Default show for numberedItem inserts the relative paragraph number (`REF _Ref… \r \h`).
+    s.run("insert.crossReference", &json!({"to": "numberedItem", "target": "1. A widget: base claim."})).unwrap();
+    let (name, _) = s.doc.bookmarks().into_iter().find(|(n, _)| n.starts_with("_Ref")).unwrap();
+    // Whole paragraph is bookmarked (not cut off at the colon), unlike caption label-only refs.
+    assert_eq!(crate::cmd::references::bookmark_text(&s.doc, &name).as_deref(), Some("A widget: base claim."));
+    assert_eq!(fields(&s), vec![(format!("REF {name} \\r \\h"), "1".to_string())]);
+    assert!(s.doc.plain_text(StoryRef::Body).ends_with("The widget of claim 1"));
+
+    // Prepending a new numbered item shifts the target to item 2; Update Field follows it.
+    let mut lead = Paragraph::with_text("Preamble claim.", CharProps::default());
+    lead.props.numbering = Some(NumRef { num: claims, level: 0 });
+    s.doc.insert_block(StoryRef::Body, &Path::top(2), Block::Para(lead)).unwrap();
+    s.run("references.updateFields", &json!({})).unwrap();
+    assert_eq!(fields(&s), vec![(format!("REF {name} \\r \\h"), "2".to_string())]);
+    assert!(s.doc.plain_text(StoryRef::Body).ends_with("The widget of claim 2"));
+
+    // DOCX round-trip keeps the `_Ref` bookmark, field switches, and updated result.
+    let bytes = wordcraft_docx::write(&s.doc).expect("docx write");
+    let back = Session::new(wordcraft_docx::read(&bytes).expect("docx read"));
+    assert_eq!(fields(&back), vec![(format!("REF {name} \\r \\h"), "2".to_string())]);
+}
+
+#[test]
+fn cross_reference_to_multilevel_numbered_items_supports_all_shows() {
+    use std::sync::Arc;
+    use wordcraft_doc::numbering::Level;
+    use wordcraft_doc::props::NumRef;
+    use wordcraft_doc::section::NumFormat;
+    use wordcraft_doc::{Document, ListKind};
+
+    let mut doc = Document::from_text("Clause one\nSub-clause alpha\nSub-clause beta: \nOutside: ");
+    let numbering = Arc::make_mut(&mut doc.numbering);
+    let list = numbering.add_list(ListKind::Numbered);
+    numbering.nums[0].level_overrides = vec![(1, Level { format: NumFormat::LowerLetter, text: "(%2)".into(), ..Default::default() })];
+    doc.para_mut(StoryRef::Body, &Path::top(0)).unwrap().props.numbering = Some(NumRef { num: list, level: 0 });
+    doc.para_mut(StoryRef::Body, &Path::top(1)).unwrap().props.numbering = Some(NumRef { num: list, level: 1 });
+    doc.para_mut(StoryRef::Body, &Path::top(2)).unwrap().props.numbering = Some(NumRef { num: list, level: 1 });
+
+    let mut s = Session::new(doc);
+    // Inside clause 1 (at sub-clause beta): relative context omits the shared `1`.
+    s.sel = Selection::caret(Pos { story: StoryRef::Body, path: Path::top(2), off: "Sub-clause beta: ".len() });
+    s.run("insert.crossReference", &json!({"to": "numberedItem", "target": "(a) Sub-clause alpha", "show": "number"})).unwrap();
+    // From an unnumbered paragraph outside the list: test \r, \n, \w, text, page, aboveBelow.
+    s.run("caret.docEnd", &json!({})).unwrap();
+    for show in ["number", "numberNoContext", "numberFullContext", "text", "page", "aboveBelow"] {
+        s.run("insert.crossReference", &json!({"to": "numberedItem", "target": "(a) Sub-clause alpha", "show": show})).unwrap();
+        s.run("text.insert", &json!({"text": "|"})).unwrap();
+    }
+    // All references to the same numbered item reuse one `_Ref` bookmark.
+    let marks = s.doc.bookmarks();
+    assert_eq!(marks.len(), 1, "{marks:?}");
+    let name = marks[0].0.clone();
+    let want = vec![
+        (format!("REF {name} \\r \\h"), "(a)".to_string()),
+        (format!("REF {name} \\r \\h"), "1(a)".to_string()),
+        (format!("REF {name} \\n \\h"), "(a)".to_string()),
+        (format!("REF {name} \\w \\h"), "1(a)".to_string()),
+        (format!("REF {name} \\h"), "Sub-clause alpha".to_string()),
+        (format!("PAGEREF {name} \\h"), "1".to_string()),
+        (format!("REF {name} \\p \\h"), "above".to_string()),
+    ];
+    assert_eq!(fields(&s), want);
+    // F9 keeps every result stable, including paragraph text (without the list label) and \p.
+    s.run("references.updateFields", &json!({})).unwrap();
+    assert_eq!(fields(&s), want);
+}
+
+#[test]
+fn cross_reference_index_disambiguates_duplicate_numbered_items() {
+    use std::sync::Arc;
+    use wordcraft_doc::props::NumRef;
+    use wordcraft_doc::{Document, ListKind};
+
+    let mut doc = Document::from_text("Scope\nScope\nRef: ");
+    let numbering = Arc::make_mut(&mut doc.numbering);
+    let first = numbering.add_list(ListKind::Numbered);
+    let second = numbering.add_list(ListKind::Numbered);
+    doc.para_mut(StoryRef::Body, &Path::top(0)).unwrap().props.numbering = Some(NumRef { num: first, level: 0 });
+    doc.para_mut(StoryRef::Body, &Path::top(1)).unwrap().props.numbering = Some(NumRef { num: second, level: 0 });
+
+    let mut s = Session::new(doc);
+    assert_eq!(s.run("insert.crossReference", &json!({"to": "numberedItem"})).unwrap(), json!(["1. Scope", "1. Scope"]));
+    s.run("caret.docEnd", &json!({})).unwrap();
+    s.run("insert.crossReference", &json!({"to": "numberedItem", "target": "1. Scope", "index": 1, "show": "number"})).unwrap();
+    let (_, pos) = s.doc.bookmarks().into_iter().find(|(n, _)| n.starts_with("_Ref")).unwrap();
+    assert_eq!(pos.path, Path::top(1), "index 1 targets the second list's item");
+}

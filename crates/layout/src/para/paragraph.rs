@@ -557,8 +557,15 @@ fn list_label(cx: &Cx, b: &mut Builder, mark_style: u32) -> Option<Label> {
     // Word never kerns a list number, whatever the kerning of the paragraph mark or the level
     // (measured in Word for Mac: "11)" in Times New Roman with kerning on is 16 pt wide, not
     // the 15.55 pt of the kerned "11", so it passes a 312-twip hanging indent and the text goes on
-    // to the next tab stop).
-    Arc::make_mut(&mut rc).kern = 0.0;
+    // to the next tab stop). A paragraph mark's or inherited style's highlight/shading does not
+    // paint behind the list label; only highlight or shading explicitly set on the list level
+    // itself paints the label background.
+    {
+        let r = Arc::make_mut(&mut rc);
+        r.kern = 0.0;
+        r.highlight = lvl.chr.highlight.and_then(wordcraft_doc::props::Highlight::rgb);
+        r.shading = lvl.chr.shading;
+    }
     // A bullet no installed font can draw would come from whatever icon font has its
     // private-use code (Font Awesome's Twitter logo at U+F081, #1683): it shows the level's
     // default bullet instead.

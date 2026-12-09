@@ -177,6 +177,7 @@ impl WordApp {
             from_key_paste: _,
             pending_paste_command: _,
             paste_arrived_handled: _,
+            pending_sticky_painter: _,
             native_scale: _,
             software_drawing: _,
             auto_scale_limit: _,

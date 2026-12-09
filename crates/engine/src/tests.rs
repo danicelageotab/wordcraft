@@ -8735,6 +8735,107 @@ fn update_heading_to_match_selection_takes_the_selections_formatting() {
     assert_eq!(para_style(&s, 1).as_deref(), Some("Normal"));
 }
 
+/// The two paragraphs of GEOAPP-1997, the caret in the first.
+fn two_claim_paragraphs(s: &mut Session) {
+    run(s, "text.insert", json!({"text": "The present application relates to a widget."}));
+    run(s, "text.newParagraph", json!({}));
+    run(s, "text.insert", json!({"text": "Embodiments herein"}));
+    select(s, (0, 0), (0, 0));
+}
+
+/// Numbers the caret's paragraph "[1]" in a list of its own.
+fn bracket_numbering(s: &mut Session) {
+    run(s, "list.define", json!({"levels": [{"format": "decimal", "text": "[%1]"}]}));
+}
+
+/// Each body paragraph's laid-out list number (`None`: none).
+fn list_labels(s: &mut Session) -> Vec<Option<String>> {
+    let l = s.layout();
+    l.pages
+        .iter()
+        .flat_map(|p| &p.items)
+        .filter_map(|i| match i {
+            wordcraft_layout::Placed::Lines { para, l0: 0, .. } => Some(para.label.as_ref().map(|lb| lb.text.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+/// GEOAPP-1997: a style created from a numbered paragraph carries its list, so applying the style
+/// to another paragraph numbers it in the same list.
+#[test]
+fn a_style_created_from_a_numbered_paragraph_numbers_what_it_is_applied_to() {
+    let mut s = s();
+    two_claim_paragraphs(&mut s);
+    bracket_numbering(&mut s);
+    run(&mut s, "styles.create", json!({"name": "Claims"}));
+    select(&mut s, (1, 0), (1, 0));
+    run(&mut s, "styles.apply", json!({"style": "Claims"}));
+    assert_eq!(list_labels(&mut s), [Some("[1]".to_string()), Some("[2]".to_string())]);
+    assert_eq!(para_style(&s, 1).as_deref(), Some("Claims"));
+    assert!(s.doc.body.iter().filter_map(|b| b.as_para()).all(|p| p.props.numbering.is_none()), "the number comes from the style");
+}
+
+/// GEOAPP-1997: Update Style to Match a directly numbered paragraph gives the style that list, so
+/// the paragraphs it is applied to afterwards are numbered too.
+#[test]
+fn updating_a_style_to_match_a_numbered_paragraph_takes_its_list() {
+    let mut s = s();
+    two_claim_paragraphs(&mut s);
+    run(&mut s, "styles.create", json!({"name": "Claims", "fromSelection": false}));
+    bracket_numbering(&mut s);
+    assert_eq!(list_labels(&mut s), [Some("[1]".to_string()), None], "only the first paragraph is numbered yet");
+    run(&mut s, "styles.updateToMatch", json!({"style": "Claims"}));
+    select(&mut s, (1, 0), (1, 0));
+    run(&mut s, "styles.apply", json!({"style": "Claims"}));
+    assert_eq!(list_labels(&mut s), [Some("[1]".to_string()), Some("[2]".to_string())]);
+    assert!(s.doc.para_at(&Pos::body(0, 0)).unwrap().props.numbering.is_none(), "the style now carries the first paragraph's number");
+}
+
+/// Turning numbering off on a numbered style clears the style's own list without leaving a
+/// spurious `num: 0` when `basedOn` has no list, and writes `num: 0` only when `basedOn` is
+/// numbered so the child style suppresses its parent's list.
+#[test]
+fn updating_a_numbered_style_to_match_unnumbered_clears_or_suppresses_cleanly() {
+    let mut s = s();
+    two_claim_paragraphs(&mut s);
+    bracket_numbering(&mut s);
+    run(&mut s, "styles.create", json!({"name": "Claims"}));
+    select(&mut s, (1, 0), (1, 0));
+    run(&mut s, "styles.apply", json!({"style": "Claims"}));
+    assert_eq!(list_labels(&mut s), [Some("[1]".to_string()), Some("[2]".to_string())]);
+
+    // Child style based on numbered `Claims`: turning numbering off stores `num: 0` on the child.
+    run(&mut s, "styles.create", json!({"name": "SubClaims", "basedOn": "Claims", "fromSelection": false}));
+    run(&mut s, "para.numbering", json!({"off": true}));
+    run(&mut s, "styles.updateToMatch", json!({"style": "SubClaims"}));
+    assert_eq!(s.doc.styles.get("SubClaims").and_then(|st| st.para.numbering).map(|n| n.num), Some(0));
+    assert_eq!(s.doc.para_at(&Pos::body(1, 0)).unwrap().props.numbering, None, "direct num:0 absorbed by SubClaims");
+    assert_eq!(list_labels(&mut s), [Some("[1]".to_string()), None]);
+
+    // Re-apply `Claims` to para 1, then turn numbering off on para 0 and update `Claims` (based on `Normal`).
+    run(&mut s, "styles.apply", json!({"style": "Claims"}));
+    select(&mut s, (0, 0), (0, 0));
+    run(&mut s, "para.numbering", json!({"off": true}));
+    run(&mut s, "styles.updateToMatch", json!({"style": "Claims"}));
+    assert_eq!(s.doc.styles.get("Claims").and_then(|st| st.para.numbering), None, "no spurious num:0 when basedOn is unnumbered");
+    assert_eq!(s.doc.para_at(&Pos::body(0, 0)).unwrap().props.numbering, None, "direct num:0 cleared from paragraph");
+    assert_eq!(list_labels(&mut s), [None, None]);
+}
+
+/// Update Style to Match never copies a paragraph's direct `list_item` continuation state onto the
+/// style and never strips it from the paragraph.
+#[test]
+fn updating_a_style_to_match_does_not_copy_or_strip_list_item() {
+    let mut s = s();
+    run(&mut s, "text.insert", json!({"text": "Continuation line"}));
+    s.doc.para_mut(StoryRef::Body, &wordcraft_doc::Path::top(0)).unwrap().props.list_item = Some(0);
+    run(&mut s, "styles.create", json!({"name": "BodyNote", "fromSelection": false}));
+    run(&mut s, "styles.updateToMatch", json!({"style": "BodyNote"}));
+    assert_eq!(s.doc.styles.get("BodyNote").and_then(|st| st.para.list_item), None);
+    assert_eq!(s.doc.para_at(&Pos::body(0, 0)).unwrap().props.list_item, Some(0));
+}
+
 #[test]
 fn styles_apply_rejected_on_protected_document() {
     let mut s = s();
@@ -16992,4 +17093,29 @@ fn opening_open_document_files_reports_section_conversion_errors_without_replaci
         run(&mut s, "file.open", params);
         assert_eq!(text(&s), "Incoming document", "{name}");
     }
+}
+
+#[test]
+fn split_view_toggles_and_new_window_gates_on_window_availability() {
+    let mut s = Session::new(wordcraft_doc::Document::from_text("hello"));
+    assert!(!s.view.split);
+    assert_eq!(run(&mut s, "view.split", json!({}))["value"], true);
+    assert!(s.view.split);
+    assert_eq!(run(&mut s, "view.state", json!({}))["split"], true);
+    assert_eq!(run(&mut s, "view.split", json!({"value": false}))["value"], false);
+    assert!(!s.view.split);
+    assert_eq!(run(&mut s, "view.split", json!({"value": true}))["value"], true);
+    assert!(s.view.split);
+
+    // Split is disabled in Read Mode.
+    run(&mut s, "view.readMode", json!({}));
+    assert!(s.why_disabled("view.split").is_some());
+    run(&mut s, "view.printLayout", json!({}));
+    assert!(s.why_disabled("view.split").is_none());
+
+    // New Window is disabled when the host has only one window (web/CLI/MCP), enabled on desktop.
+    assert!(!s.windows.available);
+    assert!(s.why_disabled("view.newWindow").is_some());
+    s.windows.available = true;
+    assert!(s.why_disabled("view.newWindow").is_none());
 }

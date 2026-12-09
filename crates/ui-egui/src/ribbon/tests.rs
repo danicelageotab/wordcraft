@@ -90,16 +90,98 @@ fn drop_cap_menu_keeps_the_options() {
     assert_eq!((state.position, state.lines, state.distance, state.font.as_deref()), ("margin", 5, 7.0, Some("Liberation Mono")));
 }
 
-/// Two clicks arm and disarm the painter; the double-click handling then leaves it sticky (#2785).
+/// Double-clicking the Format Painter button leaves it sticky so clicking multiple paragraphs
+/// applies the copied formatting to each one, until Escape or another click turns it off (#2785).
 #[test]
 fn double_click_on_format_painter_makes_it_sticky() {
-    let mut app = WordApp::new(Session::new(wordcraft_doc::Document::from_text("Text")), crate::Services::default());
-    app.run("edit.formatPainter", json!({})).unwrap();
-    assert!(matches!(app.session.painter, Some((_, _, false))), "one click arms it for one use");
-    app.run("edit.formatPainter", json!({})).unwrap();
-    assert!(app.session.painter.is_none(), "the second click of a double-click turns it off");
-    super::home::painter_double_click(&mut app);
-    assert!(matches!(app.session.painter, Some((_, _, true))), "the double-click leaves it sticky");
+    use crate::test_harness::AppFrames as _;
+    use egui::{Event, Key, PointerButton, Pos2, accesskit::Role};
+    use wordcraft_doc::{Pos, props::Align};
+
+    let mut app = WordApp::new(Session::new(wordcraft_doc::Document::from_text("First\nSecond\nThird\nFourth")), crate::Services::default());
+    // Format the first paragraph as bold and centered, leave the other three plain left-aligned.
+    app.run("caret.set", json!({"pos": Pos::body(0, 0)})).unwrap();
+    app.run("caret.set", json!({"pos": Pos::body(0, "First".len()), "extend": true})).unwrap();
+    app.run("format.bold", json!({})).unwrap();
+    app.run("para.align", json!({"value": "center"})).unwrap();
+    app.run("caret.set", json!({"pos": Pos::body(0, 1)})).unwrap();
+    app.ui.language = "en".into();
+
+    let mut h = crate::test_harness::builder().with_size(vec2(1440.0, 900.0)).with_step_dt(1.0 / 60.0).build_ui_state(
+        |ui, app: &mut WordApp| {
+            let ctx = ui.ctx().clone();
+            app.logic(&ctx);
+            app.ui(ui);
+        },
+        app,
+    );
+    crate::test_harness::cjk_stand_in(&h.ctx);
+    crate::test_harness::frames(&mut h, 6);
+
+    let click_at = |h: &mut Harness, at: Pos2| {
+        h.event(Event::PointerMoved(at));
+        h.app_frame();
+        h.event(Event::PointerButton { pos: at, button: PointerButton::Primary, pressed: true, modifiers: Default::default() });
+        h.app_frame();
+        h.event(Event::PointerButton { pos: at, button: PointerButton::Primary, pressed: false, modifiers: Default::default() });
+        h.app_frame();
+    };
+    let double_click_at = |h: &mut Harness, at: Pos2| {
+        h.event(Event::PointerMoved(at));
+        for _ in 0..2 {
+            h.event(Event::PointerButton { pos: at, button: PointerButton::Primary, pressed: true, modifiers: Default::default() });
+            h.app_frame();
+            h.event(Event::PointerButton { pos: at, button: PointerButton::Primary, pressed: false, modifiers: Default::default() });
+            h.app_frame();
+        }
+        // Drain `run_fired` from the second click and let the multi-click window expire.
+        crate::test_harness::frames(h, 40);
+    };
+    let para_point = |h: &mut Harness, para_idx: usize| -> Pos2 {
+        let pos = Pos::body(para_idx, 2);
+        let caret = h.state_mut().session.layout().caret_on(&pos, 0).expect("paragraph caret");
+        crate::canvas::page_to_screen(h.state_mut(), caret.page, caret.x, caret.top + caret.height * 0.5).expect("paragraph on screen")
+    };
+
+    let painter_btn = h.get_by_role_and_label(Role::Button, "Format").rect().center();
+
+    // 1. Double-clicking Format Painter makes it sticky (not cleared).
+    double_click_at(&mut h, painter_btn);
+    assert!(matches!(h.state().session.painter, Some((_, _, true))), "double-click must leave Format Painter sticky");
+    assert!(checked(&h).iter().any(|l| l == "Format"), "sticky Format Painter button must show selected");
+
+    // 2. Clicking multiple paragraphs applies the copied formatting to each and stays sticky.
+    for para_idx in [1, 2] {
+        let pt = para_point(&mut h, para_idx);
+        click_at(&mut h, pt);
+        crate::test_harness::frames(&mut h, 3);
+        let para = h.state().session.doc.para_at(&Pos::body(para_idx, 0)).unwrap();
+        assert_eq!(para.props_of_char(1).bold, Some(true), "paragraph {para_idx} should be bold");
+        assert_eq!(para.props.align, Some(Align::Center), "paragraph {para_idx} should be centered");
+        assert!(matches!(h.state().session.painter, Some((_, _, true))), "sticky painter stays armed after painting paragraph {para_idx}");
+    }
+
+    // 3. Pressing Escape exits sticky mode, so clicking paragraph 4 leaves it unformatted.
+    h.key_press(Key::Escape);
+    crate::test_harness::frames(&mut h, 3);
+    assert!(h.state().session.painter.is_none(), "Escape must disarm sticky Format Painter");
+    let p4 = para_point(&mut h, 3);
+    click_at(&mut h, p4);
+    crate::test_harness::frames(&mut h, 3);
+    let para3 = h.state().session.doc.para_at(&Pos::body(3, 0)).unwrap();
+    assert_ne!(para3.props_of_char(1).bold, Some(true), "paragraph 4 stays plain after Escape");
+    assert_ne!(para3.props.align, Some(Align::Center), "paragraph 4 keeps default alignment after Escape");
+
+    // 4. Single-click arms non-sticky; double-clicking while already armed leaves it sticky;
+    //    a subsequent single-click turns sticky mode off.
+    click_at(&mut h, painter_btn);
+    crate::test_harness::frames(&mut h, 40);
+    assert!(matches!(h.state().session.painter, Some((_, _, false))), "single-click arms non-sticky");
+    double_click_at(&mut h, painter_btn);
+    assert!(matches!(h.state().session.painter, Some((_, _, true))), "double-click while armed still leaves it sticky");
+    click_at(&mut h, painter_btn);
+    crate::test_harness::frames(&mut h, 40);
+    assert!(h.state().session.painter.is_none(), "single-click while sticky turns it off");
 }
 
 /// A 1440 pt window shows the Home tab's Paragraph group whole, not collapsed into one button: its font box and
@@ -354,6 +436,149 @@ fn the_tab_strip_buttons_have_names() {
     crate::test_harness::frames(&mut h, 2);
     // The menu lists a tab that didn't fit (View is among the last on a narrow strip).
     assert!(h.query(By::new().role(egui::accesskit::Role::MenuItem).label(tl!("View"))).is_some(), "the » menu lists the tabs left out");
+}
+
+/// GEOAPP-1999: the strip's own button collapses the ribbon to its tabs, giving the group row's room to the page, and
+/// the same button (now Show the Ribbon) brings it back, so no shortcut or double click has to be known.
+#[test]
+fn the_strip_button_collapses_and_shows_the_ribbon() {
+    use egui::accesskit::Role;
+    let app = WordApp::new(Session::new(wordcraft_doc::Document::from_text("Text")), crate::Services::default());
+    let mut h = app_harness(app, vec2(1440.0, 900.0));
+    let groups = |h: &Harness| h.query(By::new().role(Role::Group).label(tl!("Clipboard"))).is_some();
+    let tabs = |h: &Harness| h.query(By::new().role(Role::Tab).label(tl!("Insert"))).is_some();
+    assert!(groups(&h) && tabs(&h), "the ribbon shows its groups under the tabs");
+    click_button(&mut h, tl!("Collapse the Ribbon"));
+    assert!(h.state().ui.ribbon_collapsed, "the button collapses the ribbon");
+    assert!(!groups(&h) && tabs(&h), "collapsed, the groups go and the tabs stay");
+    click_button(&mut h, tl!("Show the Ribbon"));
+    assert!(!h.state().ui.ribbon_collapsed, "the same button shows the ribbon again");
+    assert!(groups(&h), "with its groups");
+}
+
+/// GEOAPP-1999: `ui.collapseRibbon` sets `true`/`false` idempotently, toggles on `{}`, rejects non-bool `value`
+/// without mutating state, and never dirties the document or pushes an undo entry.
+#[test]
+fn ui_collapse_ribbon_command_sets_toggles_validates_and_stays_clean() {
+    let mut app = WordApp::new(Session::new(wordcraft_doc::Document::from_text("Text")), crate::Services::default());
+    assert!(!app.ui.ribbon_collapsed);
+    assert!(!app.session.dirty && !app.session.can_undo());
+
+    // Explicit true / false are idempotent.
+    assert_eq!(app.run("ui.collapseRibbon", json!({"value": true})).unwrap(), json!({"collapsed": true}));
+    assert!(app.ui.ribbon_collapsed);
+    assert_eq!(app.run("ui.collapseRibbon", json!({"value": true})).unwrap(), json!({"collapsed": true}));
+    assert!(app.ui.ribbon_collapsed);
+    assert_eq!(app.run("ui.collapseRibbon", json!({"value": false})).unwrap(), json!({"collapsed": false}));
+    assert!(!app.ui.ribbon_collapsed);
+    assert_eq!(app.run("ui.collapseRibbon", json!({"value": false})).unwrap(), json!({"collapsed": false}));
+    assert!(!app.ui.ribbon_collapsed);
+
+    // Empty params toggle.
+    assert_eq!(app.run("ui.collapseRibbon", json!({})).unwrap(), json!({"collapsed": true}));
+    assert!(app.ui.ribbon_collapsed);
+    assert_eq!(app.run("ui.collapseRibbon", json!({})).unwrap(), json!({"collapsed": false}));
+    assert!(!app.ui.ribbon_collapsed);
+
+    // Invalid non-bool `value` returns Err without mutating either collapsed state.
+    for bad in [json!({"value": "yes"}), json!({"value": 1}), json!({"value": null}), json!({"value": []})] {
+        assert!(app.run("ui.collapseRibbon", bad.clone()).is_err(), "expected Err for {bad}");
+        assert!(!app.ui.ribbon_collapsed, "state unchanged on Err for {bad}");
+    }
+    app.run("ui.collapseRibbon", json!({"value": true})).unwrap();
+    for bad in [json!({"value": "no"}), json!({"value": 0}), json!({"value": null}), json!({"value": {}})] {
+        assert!(app.run("ui.collapseRibbon", bad.clone()).is_err(), "expected Err for {bad}");
+        assert!(app.ui.ribbon_collapsed, "collapsed state unchanged on Err for {bad}");
+    }
+
+    // Never pollutes dirty flag or undo history.
+    assert!(!app.session.dirty, "ui.collapseRibbon must not mark document dirty");
+    assert!(!app.session.can_undo(), "ui.collapseRibbon must not push undo steps");
+}
+
+/// Right-click at `at` through the real frame and let menus settle.
+fn secondary_click(h: &mut Harness, at: egui::Pos2) {
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Secondary, pressed, modifiers: Default::default() });
+        h.step();
+    }
+    crate::test_harness::frames(h, 3);
+}
+
+/// GEOAPP-1999: the ribbon's right-click menu collapses and expands the ribbon, shows the Ctrl+F1 / ⌘⌥R shortcut
+/// hint, and leaves the Home › Styles gallery's own right-click menu unaffected.
+#[test]
+fn ribbon_context_menu_collapses_expands_shows_shortcut_and_keeps_styles_menu() {
+    use egui::accesskit::Role;
+    let app = WordApp::new(Session::new(wordcraft_doc::Document::from_text("Text")), crate::Services::default());
+    let mut h = app_harness(app, vec2(1920.0, 900.0));
+    let groups = |h: &Harness| h.query(By::new().role(Role::Group).label(tl!("Clipboard"))).is_some();
+    let tabs = |h: &Harness| h.query(By::new().role(Role::Tab).label(tl!("Insert"))).is_some();
+    let expected_spoken = if cfg!(target_os = "macos") { "Option+Cmd+R" } else { "Ctrl+F1" };
+
+    // Right-clicking a ribbon button opens the ribbon context menu with Collapse the Ribbon + shortcut hint.
+    let bold_at = h.get_by_role_and_label(Role::Button, tl!("Bold")).rect().center();
+    secondary_click(&mut h, bold_at);
+    let collapse_row = h.query(menu_row(tl!("Collapse the Ribbon"))).expect("Collapse the Ribbon menu item");
+    assert_eq!(
+        collapse_row.accesskit_node().data().keyboard_shortcut(),
+        Some(expected_spoken),
+        "Collapse the Ribbon menu row should advertise {expected_spoken}"
+    );
+    click_row(&mut h, tl!("Collapse the Ribbon"));
+    assert!(h.state().ui.ribbon_collapsed, "context menu collapses the ribbon");
+    assert!(!groups(&h) && tabs(&h), "groups hide and tabs remain");
+
+    // While collapsed, right-clicking a tab re-opens the ribbon context menu with Show the Ribbon + shortcut hint.
+    let home_tab_at = h.get_by_role_and_label(Role::Tab, tl!("Home")).rect().center();
+    secondary_click(&mut h, home_tab_at);
+    let show_row = h.query(menu_row(tl!("Show the Ribbon"))).expect("Show the Ribbon menu item");
+    assert_eq!(
+        show_row.accesskit_node().data().keyboard_shortcut(),
+        Some(expected_spoken),
+        "Show the Ribbon menu row should advertise {expected_spoken}"
+    );
+    click_row(&mut h, tl!("Show the Ribbon"));
+    assert!(!h.state().ui.ribbon_collapsed, "context menu expands the ribbon again");
+    assert!(groups(&h), "groups return");
+
+    // Right-clicking a Styles gallery tile still opens the tile's own menu (Modify… / Update to Match), not the ribbon menu.
+    let style_tile_at = h.get_by_role_and_label(Role::RadioButton, "Heading 1").rect().center();
+    secondary_click(&mut h, style_tile_at);
+    assert!(h.query(menu_row(tl!("Modify…"))).is_some(), "Styles tile menu shows Modify…");
+    assert!(h.query(menu_row(tl!("Collapse the Ribbon"))).is_none(), "Styles tile menu must not show Collapse the Ribbon");
+    assert!(h.query(menu_row(tl!("Customize the Ribbon…"))).is_none(), "Styles tile menu must not show Customize the Ribbon…");
+}
+
+/// GEOAPP-1999: Collapse the Ribbon sits outermost on the tab strip so narrow widths shorten it to an icon before
+/// shrinking Share, Editing, or Comments.
+#[test]
+fn collapse_ribbon_strip_button_shrinks_before_share_editing_comments() {
+    use egui::accesskit::Role;
+    let check = |h: &Harness, label: &str| {
+        let rect = |name: &str| h.get_by_role_and_label(Role::Button, name).rect();
+        let comments = rect(tl!("Comments"));
+        let editing = rect(tl!("Editing"));
+        let share = rect(tl!("Share"));
+        let collapse = rect(tl!("Collapse the Ribbon"));
+        assert!(
+            comments.min.x < editing.min.x && editing.min.x < share.min.x && share.min.x < collapse.min.x,
+            "{label}: LTR end order should be Comments < Editing < Share < Collapse: {comments:?} {editing:?} {share:?} {collapse:?}"
+        );
+        assert!(share.width() > 40.0, "{label}: Share keeps its label: {share:?}");
+        assert!(editing.width() > 40.0, "{label}: Editing keeps its label: {editing:?}");
+        assert!(comments.width() > 40.0, "{label}: Comments keeps its label: {comments:?}");
+        assert!(collapse.width() < 40.0, "{label}: Collapse shrinks to a chevron icon first: {collapse:?}");
+    };
+
+    let app = WordApp::new(Session::new(wordcraft_doc::Document::from_text("Text")), crate::Services::default());
+    let h = app_harness(app, vec2(1180.0, 900.0));
+    check(&h, "1180pt");
+
+    let mut app_ctx = WordApp::new(Session::new(wordcraft_doc::Document::new()), crate::Services::default());
+    app_ctx.run("insert.picture", json!({"data": png_data()})).unwrap();
+    let h_ctx = app_harness(app_ctx, vec2(1280.0, 900.0));
+    check(&h_ctx, "1280pt+contextual");
 }
 
 /// Each contextual tab shows on the tab strip while its object is selected and leaves with the
@@ -1722,4 +1947,44 @@ fn show_markup_menu_ticks_and_sets_the_markup_options() {
     assert!(checked(&h).iter().any(|l| l.contains("Show Only Comments and Formatting in Balloons")), "{:?}", checked(&h));
     click_row(&mut h, "Show All Revisions Inline");
     assert_eq!(h.state().session.prefs.markup.balloons, wordcraft_layout::display::BalloonMode::Inline);
+}
+
+/// GEOAPP-2001: Review › Accept and Reject menus offer Accept/Reject All Changes Shown, resolving
+/// only the markup types currently ticked in Show Markup.
+#[test]
+fn accept_and_reject_menus_resolve_all_changes_shown() {
+    let mut app = WordApp::new(Session::new(wordcraft_doc::Document::from_text("Alpha Beta")), crate::Services::default());
+    app.run("review.trackChanges", json!({"value": true})).unwrap();
+    app.run("select.range", json!({"anchor": {"block": 0, "off": 0}, "focus": {"block": 0, "off": 5}})).unwrap();
+    app.run("format.bold", json!({"value": true})).unwrap();
+    app.run("caret.set", json!({"pos": {"block": 0, "off": 6}})).unwrap();
+    app.run("text.insert", json!({"text": "New "})).unwrap();
+
+    let mut h = tab_harness(app, "Review");
+    // Untick Formatting in Show Markup, then Accept All Changes Shown.
+    click_button(&mut h, "Show Markup");
+    click_row(&mut h, "Formatting");
+    assert!(!h.state().session.prefs.markup.formatting);
+
+    click_button(&mut h, "Accept options");
+    click_row(&mut h, "Accept All Changes Shown");
+    let p = h.state().session.doc.body[0].as_para().unwrap();
+    assert!(p.run_ranges().all(|(_, c)| c.ins.is_none()), "shown insertion accepted");
+    assert!(p.props_at(1).fmt_change.is_some(), "hidden formatting revision preserved");
+
+    // Re-tick Formatting, untick Insertions and Deletions, add an insertion, then Reject All Changes Shown.
+    h.state_mut().run("caret.set", json!({"pos": {"block": 0, "off": 6}})).unwrap();
+    h.state_mut().run("text.insert", json!({"text": "More "})).unwrap();
+    click_button(&mut h, "Show Markup");
+    click_row(&mut h, "Formatting");
+    click_button(&mut h, "Show Markup");
+    click_row(&mut h, "Insertions and Deletions");
+    assert!(h.state().session.prefs.markup.formatting);
+    assert!(!h.state().session.prefs.markup.insertions_deletions);
+
+    click_button(&mut h, "Reject options");
+    click_row(&mut h, "Reject All Changes Shown");
+    let p = h.state().session.doc.body[0].as_para().unwrap();
+    assert!(p.props_at(1).fmt_change.is_none() && p.props_at(1).bold != Some(true), "shown formatting change rejected");
+    assert!(p.run_ranges().any(|(_, c)| c.ins.is_some()), "hidden insertion preserved");
 }

@@ -105,7 +105,7 @@ pub(super) fn revision_under(app: &WordApp, layout: &DocLayout, page: usize, x: 
 pub(crate) fn menu_change_at(session: &Session, layout: &DocLayout, page: usize, x: f32, y: f32, pos: &Pos) -> Option<ContextChange> {
     let hit = change_under(session, layout, page, x, y, pos)?;
     let para = session.doc.para_at(pos)?;
-    let off = if hit.own { para.run_ranges().find(|(r, _)| r.contains(&hit.char_at))?.0.end } else { untracked_offset(para)? };
+    let off = if hit.own { para.run_ranges().find(|(r, _)| r.contains(&hit.char_at))?.0.end } else { untracked_offset(para, &session.prefs.markup)? };
     Some(ContextChange { kind: Some(hit.kind), at: Some(Pos { off, ..pos.clone() }) })
 }
 
@@ -125,9 +125,9 @@ pub(crate) fn menu_change_at_caret(session: &Session) -> Option<ContextChange> {
     }
     let at = &session.sel.focus;
     let para = doc.para_at(at)?;
-    let kind = match para.run_ranges().find(|(r, c)| r.start <= at.off && at.off <= r.end && tracked(c)) {
+    let kind = match para.run_ranges().find(|(r, c)| r.start <= at.off && at.off <= r.end && tracked_shown(c, markup)) {
         Some((_, c)) => change_of(c, markup, is_move)?.1,
-        None if at.off == para.len() && tracked(&para.mark) => change_of(&para.mark, markup, is_move)?.1,
+        None if at.off == para.len() && tracked_shown(&para.mark, markup) => change_of(&para.mark, markup, is_move)?.1,
         None => para_change(para, markup)?.1,
     };
     Some(ContextChange { kind: Some(kind), at: None })
@@ -151,20 +151,20 @@ pub(crate) fn selection_has_change(session: &Session) -> bool {
     })
 }
 
-/// Text the review commands count as a tracked change.
-fn tracked(c: &CharProps) -> bool {
-    c.ins.is_some() || c.del.is_some() || c.fmt_change.is_some()
+/// Text the review commands count as a tracked change under the active Show Markup filter.
+fn tracked_shown(c: &CharProps, markup: &MarkupOptions) -> bool {
+    (markup.insertions_deletions && (c.ins.is_some() || c.del.is_some())) || (markup.formatting && c.fmt_change.is_some())
 }
 
-/// A caret place in `para` that no tracked run touches and that is not its end (a caret there
+/// A caret place in `para` that no shown tracked run touches and that is not its end (a caret there
 /// would resolve a tracked paragraph mark first): where Accept or Reject at the caret resolves
 /// the paragraph's own formatting.
-fn untracked_offset(para: &Paragraph) -> Option<usize> {
-    let touched = |off: usize| para.run_ranges().any(|(r, c)| tracked(c) && r.start <= off && off <= r.end);
+fn untracked_offset(para: &Paragraph, markup: &MarkupOptions) -> Option<usize> {
+    let touched = |off: usize| para.run_ranges().any(|(r, c)| tracked_shown(c, markup) && r.start <= off && off <= r.end);
     // A free place lies in an untracked run: at its start, or anywhere inside it when its start
     // touches the tracked run before it.
     para.run_ranges()
-        .filter(|(_, c)| !tracked(c))
+        .filter(|(_, c)| !tracked_shown(c, markup))
         .flat_map(|(r, _)| [r.start, para.next_boundary(r.start)])
         .find(|&off| off < para.len() && !touched(off))
 }
@@ -251,9 +251,10 @@ mod tests {
             for (text, props) in *runs {
                 para.insert_text(para.len(), text, props).unwrap();
             }
-            let touched = |off: usize| para.run_ranges().any(|(r, c)| tracked(c) && r.start <= off && off <= r.end);
+            let markup = MarkupOptions::default();
+            let touched = |off: usize| para.run_ranges().any(|(r, c)| tracked_shown(c, &markup) && r.start <= off && off <= r.end);
             let any = (0..para.len()).any(|off| !touched(off));
-            match untracked_offset(&para) {
+            match untracked_offset(&para, &markup) {
                 Some(off) => assert!(!touched(off) && off < para.len(), "case {i}: {off} touches tracked text"),
                 None => assert!(!any, "case {i}: a free place was missed"),
             }

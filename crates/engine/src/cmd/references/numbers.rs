@@ -6,7 +6,7 @@ use super::{Counters, NumFormat, Path, StoryRef};
 /// label each of those levels shows at that point (`["14.", "(a)"]` for 14(a)), and the levels
 /// each label's template shows (`"%1.%2"` shows levels 0 and 1).
 #[derive(Clone, Debug, Default)]
-pub(super) struct ParaNumber {
+pub(crate) struct ParaNumber {
     /// Relative context is shared only within the same numbering instance.
     list: u32,
     values: Vec<u32>,
@@ -15,6 +15,14 @@ pub(super) struct ParaNumber {
     started: Vec<bool>,
     labels: Vec<Option<String>>,
     shows: Vec<Vec<usize>>,
+}
+
+impl ParaNumber {
+    /// The paragraph's own rendered list label (`"1."`, `"(a)"`), or `None` when its level format
+    /// is `none`.
+    pub(crate) fn own_label(&self) -> Option<&str> {
+        self.labels.last().and_then(|l| l.as_deref()).map(str::trim).filter(|s| !s.is_empty())
+    }
 }
 
 /// Whether the body paragraph at `path` sits in a table cell merged into the one above
@@ -41,7 +49,7 @@ fn in_merged_cell(doc: &wordcraft_doc::Document, path: &Path) -> bool {
 
 /// Every numbered body paragraph's number, by path, walking the lists in document order as the
 /// layout does (cells merged into the one above count nothing). Bullets have no number.
-pub(super) fn para_numbers(doc: &wordcraft_doc::Document) -> std::collections::HashMap<Path, ParaNumber> {
+pub(crate) fn para_numbers(doc: &wordcraft_doc::Document) -> std::collections::HashMap<Path, ParaNumber> {
     let mut counters = Counters::default();
     let mut out = std::collections::HashMap::new();
     for path in doc.para_paths(StoryRef::Body) {
@@ -88,7 +96,7 @@ fn ref_part(label: &str) -> &str {
 /// A level above the target that its list never used adds nothing (Word shows `(a)` for an item
 /// whose list has no clause above it, not a made-up `1.1(a)`). `None` when the target paragraph
 /// has no number.
-pub(super) fn ref_number(numbers: &std::collections::HashMap<Path, ParaNumber>, target: &Path, from: Option<&Path>, switch: char) -> Option<String> {
+pub(crate) fn ref_number(numbers: &std::collections::HashMap<Path, ParaNumber>, target: &Path, from: Option<&Path>, switch: char) -> Option<String> {
     let t = numbers.get(target)?;
     let level = t.values.len().checked_sub(1)?;
     let own = t.labels.get(level)?.as_deref()?;

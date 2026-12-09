@@ -45,27 +45,17 @@ fn format_painter_button(ui: &mut Ui, app: &mut WordApp) {
         button = button.variant(Variant::look(Emphasis::Outline, Tone::Accent));
     }
     if button.show(ui).clicks == 2 {
-        painter_double_click(app);
+        app.pending_sticky_painter = true;
     }
-}
-
-/// A double-click fires `clicked()` twice, so by now the painter has been armed and disarmed again.
-/// Arm it once more, this time sticky.
-pub(super) fn painter_double_click(app: &mut WordApp) {
-    if app.session.painter.is_some() {
-        let _ = app.run("edit.formatPainter", json!({}));
-    }
-    let _ = app.run("edit.formatPainter", json!({"sticky": true}));
 }
 
 /// The bullets of the Bullet Library, in tile order.
 const BULLETS: [&str; 7] = ["•", "○", "▪", "◆", "➢", "✓", "–"];
 
-/// Change List Level › and Define New Bullet… at the foot of the Bullets drop-down (#2786).
+/// Change List Level › submenu shared by the Bullets and Numbering drop-downs.
 /// Change List Level is for a paragraph in a list of its own numbering, the one `para.listLevel`
 /// changes (a style's numbering it leaves alone).
-fn bullet_list_items(ui: &mut Ui, app: &mut WordApp) {
-    Divider::horizontal().show(ui);
+fn change_list_level_menu(ui: &mut Ui, app: &WordApp) {
     let in_list = app.session.doc.para_at(&app.session.sel.focus).and_then(|p| p.props.numbering).is_some_and(|n| n.num != 0);
     Menu::submenu_row_enabled(ui, tl!("Change List Level").to_string(), in_list, |ui, _| {
         for level in 0..9u8 {
@@ -73,6 +63,12 @@ fn bullet_list_items(ui: &mut Ui, app: &mut WordApp) {
             MenuItem::command(CommandRef::with_params("para.listLevel", json!({"level": level}))).label(label).show(ui);
         }
     });
+}
+
+/// Change List Level › and Define New Bullet… at the foot of the Bullets drop-down (#2786).
+fn bullet_list_items(ui: &mut Ui, app: &mut WordApp) {
+    Divider::horizontal().show(ui);
+    change_list_level_menu(ui, app);
     MenuItem::command(CommandRef::with_params("ui.dialog", json!({"name": "defineBullet"}))).label(tl!("Define New Bullet…").to_string()).show(ui);
 }
 
@@ -336,9 +332,17 @@ pub(super) fn home(row: &mut RibbonRow<'_>, app: &mut WordApp) {
                                 MenuItem::command(CommandRef::with_params("para.numbering", json!({"kind": k}))).label(tl!(l).to_string()).show(ui);
                             }
                             Divider::horizontal().show(ui);
+                            MenuItem::command(CommandRef::new("para.continueNumbering")).label(tl!("Continue Numbering").to_string()).show(ui);
                             MenuItem::command(CommandRef::new("para.restartNumbering")).label(tl!("Restart at 1").to_string()).show(ui);
+                            MenuItem::command(CommandRef::new("para.setNumberingValue")).label(tl!("Set Numbering Value…").to_string()).show(ui);
+                            Divider::horizontal().show(ui);
                             MenuItem::command(CommandRef::with_params("para.numbering", json!({"off": true})))
                                 .label(tl!("None").to_string())
+                                .show(ui);
+                            Divider::horizontal().show(ui);
+                            change_list_level_menu(ui, app);
+                            MenuItem::command(CommandRef::with_params("ui.dialog", json!({"name": "defineNumber"})))
+                                .label(tl!("Define New Number Format…").to_string())
                                 .show(ui);
                         })),
                     )

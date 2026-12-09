@@ -30,6 +30,7 @@ impl Session {
         self.column = None;
         self.column_mode = false;
         self.widened = None;
+        self.list_label = None;
         self.edit_marks.clear();
         self.new_header_parts.clear();
         self.hf_return = None;
@@ -178,6 +179,7 @@ impl Session {
             column: _,
             column_mode: _,
             widened: _,
+            list_label,
             // Go Back's places, like the caret history: not part of the document.
             edit_marks: _,
             go_back_step: _,
@@ -186,6 +188,7 @@ impl Session {
         EditSnapshot {
             doc: doc.clone(),
             sel: sel.clone(),
+            list_label: list_label.clone(),
             pending: pending.clone(),
             pending_at: pending_at.clone(),
             history_len: history.len(),
@@ -209,6 +212,7 @@ impl Session {
         let EditSnapshot {
             doc,
             sel,
+            list_label,
             pending,
             pending_at,
             history_len,
@@ -232,6 +236,7 @@ impl Session {
         self.autocap = None;
         self.doc = doc;
         self.sel = sel;
+        self.list_label = list_label;
         self.pending = pending;
         self.pending_at = pending_at;
         self.also_selected.clear();

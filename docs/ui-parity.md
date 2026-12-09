@@ -125,6 +125,7 @@ Page Setup's margin, paper-size and document-grid number boxes scroll long text 
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-08 | trivial | Collapse the Ribbon has a button of its own at the end of the tab strip (Show the Ribbon while collapsed) and a row on the ribbon's right-click menu, beside Ctrl+F1 (⌘⌥R) and a double click on a tab, so the group row's room goes to the page without knowing either; kept between runs; `ui.collapseRibbon` takes `{"value": true\|false}` (GEOAPP-1999) |
 | 2026-12-04 | trivial | View › Window › Full Screen fills the screen and a maximized document window stays maximized on Windows again (#8838); v0.20.0 moved the window back to its normal place. |
 | 2026-11-27 | trivial | Tracked changes: resting the pointer on an insertion, deletion, move or formatting change shows a tip with its kind (Inserted, Deleted, Moved to, Moved from, Formatted), its author and, when it has one, its time (in local time for a change WordCraft made, which keeps its UTC time; for a file's own change that has only `w:date`, as written when that ends in `Z` or names no offset, and in local time when it names a `±HH:MM` offset); only for the changes Show Markup marks, and a link's tip comes first (#7887, `canvas::tests::markup::hovering_a_tracked_change_shows_its_author_and_time`) |
 | 2026-11-25 | trivial | Review › Comments › Delete is a split button: Delete, Delete All Comments in Document and Delete All Resolved Comments. The last deletes each resolved comment with its replies and keeps the open ones, in one undo step (#7818) |

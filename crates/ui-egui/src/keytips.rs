@@ -264,6 +264,7 @@ fn controls(tab: &str) -> Vec<Control> {
             m("Cover Page", "insert.coverPage"),
             c("Blank Page", "insert.blankPage"),
             c("Page Break", "insert.pageBreak"),
+            m("Section Break", "insert.sectionBreak"),
             m("Table", "insert.table"),
             c("Pictures", "insert.picture"),
             m("Shapes", "insert.shape"),

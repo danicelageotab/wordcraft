@@ -4948,6 +4948,32 @@ fn hide_spelling_and_grammar_errors_survive_a_save() {
     assert!(!plain.contains("hideSpellingErrors") && !plain.contains("hideGrammaticalErrors"), "not invented: {plain}");
 }
 
+#[test]
+fn single_column_sections_omit_default_num_attribute() {
+    let document_xml = |d: &Document| {
+        let bytes = wordcraft_docx::write(d).unwrap();
+        let mut z = craft_zip::Archive::open(&bytes, craft_zip::Limits { max_entries: 10_000, max_total_bytes: 64 << 20 }).unwrap();
+        String::from_utf8(z.read("word/document.xml", 16 << 20).unwrap().unwrap()).unwrap()
+    };
+    let fresh = document_xml(&Document::new());
+    assert!(fresh.contains(r#"<w:cols w:space="720"/>"#), "new doc should omit w:num=\"1\": {fresh}");
+    assert!(!fresh.contains(r#"w:num="1""#), "new doc must not emit w:num=\"1\": {fresh}");
+
+    let edited_implicit = read_body(r#"<w:p><w:r><w:t>Claim 1</w:t></w:r></w:p><w:sectPr><w:cols w:space="720"/></w:sectPr>"#);
+    let xml = document_xml(&edited_implicit);
+    assert!(xml.contains(r#"<w:cols w:space="720"/>"#), "edited doc should omit w:num=\"1\": {xml}");
+    assert!(!xml.contains(r#"w:num="1""#), "edited doc must not emit w:num=\"1\": {xml}");
+
+    let edited_explicit = read_body(r#"<w:p><w:r><w:t>Claim 1</w:t></w:r></w:p><w:sectPr><w:cols w:space="720" w:num="1"/></w:sectPr>"#);
+    let xml = document_xml(&edited_explicit);
+    assert!(xml.contains(r#"<w:cols w:space="720"/>"#), "re-saved single-column doc should omit w:num=\"1\": {xml}");
+    assert!(!xml.contains(r#"w:num="1""#), "re-saved single-column doc must not emit w:num=\"1\": {xml}");
+
+    let two_col = read_body(r#"<w:p><w:r><w:t>Two cols</w:t></w:r></w:p><w:sectPr><w:cols w:space="720" w:num="2"/></w:sectPr>"#);
+    let xml = document_xml(&two_col);
+    assert!(xml.contains(r#"<w:cols w:space="720" w:num="2"/>"#), "multi-column doc must keep w:num=\"2\": {xml}");
+}
+
 /// Review PR #5317 follow-up: the `w:numFmt` pair may sit in ANY AlternateContent block of the
 /// level (other properties keep their own blocks ahead of it), a Choice declaring a standard
 /// `w:val` is the active format where the Fallback is only for pre-2010 readers, and a pattern

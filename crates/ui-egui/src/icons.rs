@@ -429,6 +429,8 @@ pub fn for_command(id: &str) -> IconSpec<'static> {
         ("format.shrinkFont", "shrink"),
         ("format.strikethrough", "strike"),
         ("format.highlight", "highlight"),
+        ("insert.sectionBreak", "breaks"),
+        ("layout.break", "breaks"),
         ("insert.signatureLine", "signature"),
         ("mailings.envelopes", "envelope"),
         ("mailings.insertField", "mergeField"),

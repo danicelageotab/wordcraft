@@ -79,6 +79,13 @@ pub(super) fn columns_items(ui: &mut Ui, app: &mut WordApp) {
     MenuItem::command(CommandRef::with_params("ui.dialog", json!({"name": "columns"}))).label(tl!("More Columns…")).show(ui);
 }
 
+/// Menu items for the four section break types, shared by Layout › Breaks and Insert › Section Break.
+pub(super) fn section_break_items(ui: &mut Ui) {
+    for (l, k) in [("Next Page", "nextPage"), ("Continuous", "continuous"), ("Even Page", "evenPage"), ("Odd Page", "oddPage")] {
+        MenuItem::command(CommandRef::with_params("insert.sectionBreak", json!({"kind": k}))).label(tl!(l)).show(ui);
+    }
+}
+
 /// Fills the Layout ribbon tab (Page Setup, Paragraph, Arrange).
 pub(super) fn layout(row: &mut RibbonRow<'_>, app: &mut WordApp) {
     row.group(
@@ -115,9 +122,7 @@ pub(super) fn layout(row: &mut RibbonRow<'_>, app: &mut WordApp) {
                         MenuItem::command(CommandRef::with_params("layout.break", json!({"kind": k}))).label(tl!(l)).show(ui);
                     }
                     MenuItem::heading(tl!("Section Breaks")).show(ui);
-                    for (l, k) in [("Next Page", "nextPage"), ("Continuous", "continuous"), ("Even Page", "evenPage"), ("Odd Page", "oddPage")] {
-                        MenuItem::command(CommandRef::with_params("layout.break", json!({"kind": k}))).label(tl!(l)).show(ui);
-                    }
+                    section_break_items(ui);
                 });
                 menu_button(ui, inline("Line Numbers", "lineNumbers"), tl!("Line Numbers"), Some("layout.lineNumbers"), |ui, _| {
                     for (l, v) in [

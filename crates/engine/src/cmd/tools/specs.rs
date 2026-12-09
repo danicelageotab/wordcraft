@@ -320,7 +320,7 @@ pub fn specs() -> Vec<CommandSpec> {
             r#"{"char"?: one character (default ★), "font"?: family (the bullet's own font; "" = the text's), "size"?: pt, "bold"?: bool, "italic"?: bool, "color"?: "RRGGBB" | "auto", "align"?: "left|center|right"} (the selected paragraphs get a list of their own; each keeps its level)"#,
         ),
         CommandSpec::new("para.defineNumber", "Define New Number Format", "Home › Paragraph › Numbering", crate::cmd::lists::define_number).params(
-            r#"{"format"?: "decimal|upperRoman|lowerLetter…", "text"?: "%1.", "start"?: n, "font"?: family ("" = the text's), "size"?: pt, "bold"?: bool, "italic"?: bool, "underline"?: bool | style, "strike"?: bool, "color"?: "RRGGBB" | "auto", "align"?: "left|center|right"}"#,
+            r#"{"format"?: "decimal|upperRoman|lowerLetter…", "text"?: "%1.", "start"?: n, "font"?: family | null ("" or null = inherit), "size"?: pt | null, "bold"?: bool | null, "italic"?: bool | null, "underline"?: bool | style | null, "strike"?: bool | null, "color"?: "RRGGBB" | "auto" | null, "align"?: "left|center|right"}"#,
         ),
         CommandSpec::new("select.listLabel", "Select List Number", "Home › Paragraph", crate::cmd::lists::select_list_label)
             .params(r#"{"pos"?: Pos, "num"?: u32, "level"?: u8, "clear"?: bool} (selects a list's numbering at one level so Font formatting commands style the numbers)"#)

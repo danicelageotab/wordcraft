@@ -21551,3 +21551,87 @@ fn list_label_renders_bold_color_underline_and_strike() {
     assert_eq!(lines.len(), 2, "both underline and strikethrough lines drawn for the label");
     assert!(lines.iter().all(|(_, col)| *col == Rgb(0xC0, 0x00, 0x00)));
 }
+
+#[test]
+fn list_label_renders_highlight_and_shading() {
+    crate::test_fonts();
+    use wordcraft_doc::props::{Highlight, Underline};
+
+    // Highlight fill is painted before the label glyphs and propagated as text_bg to glyphs and decorations.
+    let mut d = Document::from_text("Item");
+    let num = Arc::make_mut(&mut d.numbering).try_add_list(wordcraft_doc::ListKind::Numbered).unwrap();
+    let aid = d.numbering.num(num).unwrap().abstract_id;
+    {
+        let abs = Arc::make_mut(&mut d.numbering).abstracts.iter_mut().find(|a| a.id == aid).unwrap();
+        let chr = &mut abs.levels[0].chr;
+        chr.highlight = Some(Highlight::Yellow);
+        chr.shading = Some(Rgb(0xAA, 0xBB, 0xCC));
+        chr.underline = Some(Underline::Single);
+        chr.strike = Some(true);
+    }
+    let p = d.para_mut(StoryRef::Body, &Path::top(0)).unwrap();
+    p.props.numbering = Some(wordcraft_doc::props::NumRef { num, level: 0 });
+    p.touch();
+    let mut c = LayoutCache::new();
+    let l = layout(&d, &mut c, &LayoutOptions::default());
+    let (_, lr) = l.list_label_rects(StoryRef::Body, num, 0)[0];
+    let layers = crate::display::page_layers(&d, &l.pages[0], &crate::display::DisplayOptions::default());
+    let items: Vec<_> = layers.iter().flat_map(|(_, draw)| draw.iter()).collect();
+    let yellow = Rgb(255, 255, 0);
+    let fill_idx = items
+        .iter()
+        .position(|item| {
+            matches!(
+                item,
+                crate::display::Draw::Fill { rect, color, text_bg: true, .. }
+                if *color == yellow && (rect.x - lr.x).abs() < 1.0 && (rect.w - lr.w).abs() < 1.0
+            )
+        })
+        .expect("highlight fill emitted for list label");
+    let glyph_idx = items
+        .iter()
+        .position(|item| matches!(item, crate::display::Draw::Glyphs { text, text_bg, .. } if text == "1." && *text_bg == Some(yellow)))
+        .expect("label glyphs carry highlight text_bg");
+    assert!(fill_idx < glyph_idx, "highlight fill must paint before label glyphs");
+    let dec_bgs: Vec<_> = items
+        .iter()
+        .filter_map(|item| match item {
+            crate::display::Draw::Line { x0, x1, text_bg, .. } if (*x0 - lr.x).abs() < 1.0 && (*x1 - (lr.x + lr.w)).abs() < 1.0 => Some(*text_bg),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(dec_bgs, vec![Some(yellow), Some(yellow)], "underline and strike carry highlight text_bg");
+
+    // Dark shading without highlight paints a text_bg fill and flips Auto label ink to white.
+    let dark = Rgb(0x10, 0x10, 0x10);
+    {
+        let abs = Arc::make_mut(&mut d.numbering).abstracts.iter_mut().find(|a| a.id == aid).unwrap();
+        let chr = &mut abs.levels[0].chr;
+        chr.highlight = None;
+        chr.shading = Some(dark);
+        chr.color = None;
+        chr.underline = None;
+        chr.strike = None;
+    }
+    let mut c2 = LayoutCache::new();
+    let l2 = layout(&d, &mut c2, &LayoutOptions::default());
+    let (_, lr2) = l2.list_label_rects(StoryRef::Body, num, 0)[0];
+    let layers2 = crate::display::page_layers(&d, &l2.pages[0], &crate::display::DisplayOptions::default());
+    let items2: Vec<_> = layers2.iter().flat_map(|(_, draw)| draw.iter()).collect();
+    assert!(
+        items2.iter().any(|item| matches!(
+            item,
+            crate::display::Draw::Fill { rect, color, text_bg: true, .. }
+            if *color == dark && (rect.x - lr2.x).abs() < 1.0 && (rect.w - lr2.w).abs() < 1.0
+        )),
+        "shading fill emitted for list label"
+    );
+    assert!(
+        items2.iter().any(|item| matches!(
+            item,
+            crate::display::Draw::Glyphs { text, color, text_bg, .. }
+            if text == "1." && *color == Rgb(255, 255, 255) && *text_bg == Some(dark)
+        )),
+        "Auto ink flips to white over dark list-label shading"
+    );
+}

@@ -43,6 +43,39 @@ pub const NUMBER_STYLES: [(&str, &str); 8] = [
 const PREVIEW_W: f32 = 340.0;
 const PREVIEW_H: f32 = 17.0 * 7.0 + 10.0;
 
+mod opt_underline {
+    use serde::{Deserialize, Deserializer, Serializer};
+    use serde_json::Value;
+    use wordcraft_doc::props::Underline;
+
+    pub fn serialize<S: Serializer>(val: &Option<Underline>, s: S) -> Result<S::Ok, S::Error> {
+        match val {
+            Some(u) => s.serialize_str(u.ooxml()),
+            None => s.serialize_none(),
+        }
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Underline>, D::Error> {
+        match Option::<Value>::deserialize(d)? {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::Bool(b)) => Ok(Some(if b { Underline::Single } else { Underline::None })),
+            Some(Value::String(s)) => Ok(Some(Underline::from_ooxml(&s))),
+            Some(_) => Err(serde::de::Error::custom("underline must be a boolean, style name or null")),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+struct NumberFontState {
+    font: Option<String>,
+    size: Option<String>,
+    bold: Option<bool>,
+    italic: Option<bool>,
+    underline: Option<Underline>,
+    strike: Option<bool>,
+    color: Option<String>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct DefineNumberForm {
@@ -50,56 +83,74 @@ pub struct DefineNumberForm {
     pub format: String,
     /// Number format template (e.g. `%1.`, `%1)`, `(%1)`).
     pub text: String,
-    /// The number's own font; empty = the text's.
-    pub font: String,
-    /// The number's size in points; empty = the text's.
-    pub size: String,
-    pub bold: bool,
-    pub italic: bool,
-    pub underline: bool,
-    pub strike: bool,
-    /// `RRGGBB`; empty or `auto` = the text's colour.
-    pub color: String,
+    /// The number's own font override; `None` = inherit / unchanged.
+    pub font: Option<String>,
+    /// The number's size override in points; `None` = inherit / unchanged.
+    pub size: Option<String>,
+    /// Bold override; `None` = inherit / unchanged.
+    pub bold: Option<bool>,
+    /// Italic override; `None` = inherit / unchanged.
+    pub italic: Option<bool>,
+    /// Underline override (preserves exact OOXML variant); `None` = inherit / unchanged.
+    #[serde(with = "opt_underline")]
+    pub underline: Option<Underline>,
+    /// Strikethrough override; `None` = inherit / unchanged.
+    pub strike: Option<bool>,
+    /// `RRGGBB` or `auto`; `None` = inherit / unchanged.
+    pub color: Option<String>,
     /// `left`, `center` or `right`.
     pub align: String,
     /// 1-based level number (`1..=9`) used for preview placeholder expansion.
     #[serde(skip)]
     level_slot: u8,
+    /// Opening font state so unchanged fields are omitted from `para.defineNumber` params.
+    #[serde(skip)]
+    initial_font: Option<NumberFontState>,
 }
 
 impl DefineNumberForm {
-    /// Starts from the caret paragraph's numbered level (its style, template, font formatting and
-    /// alignment), or a plain `1.` when it has none.
+    /// Starts from the active/focus paragraph's numbered level (its style, template, font
+    /// formatting and alignment), or a plain `1.` when it has none.
     pub fn new(app: &WordApp) -> DefineNumberForm {
         let doc = &app.session.doc;
-        let current = doc
-            .para_at(&app.session.sel.focus)
-            .and_then(|p| doc.styles.resolve_para(&p.props).numbering)
-            .filter(|n| n.num != 0)
-            .and_then(|n| doc.numbering.level(n.num, n.level).map(|l| (n.level, l)))
+        let current = app
+            .session
+            .list_label_selection()
+            .and_then(|ll| doc.numbering.level(ll.num, ll.level).map(|l| (ll.level, l)))
+            .or_else(|| {
+                doc.para_at(&app.session.sel.focus)
+                    .and_then(|p| doc.styles.resolve_para(&p.props).numbering)
+                    .filter(|n| n.num != 0)
+                    .and_then(|n| doc.numbering.level(n.num, n.level).map(|l| (n.level, l)))
+            })
             .filter(|(_, l)| l.format != NumFormat::Bullet && l.format != NumFormat::None);
         match current {
-            Some((lvl, l)) => DefineNumberForm {
-                format: l.format.ooxml().to_string(),
-                text: l.text.clone(),
-                font: l.chr.font.clone().unwrap_or_default(),
-                size: l.chr.size.map(|s| s.to_string()).unwrap_or_default(),
-                bold: l.chr.bold.unwrap_or(false),
-                italic: l.chr.italic.unwrap_or(false),
-                underline: l.chr.underline.is_some_and(|u| u != Underline::None),
-                strike: l.chr.strike.unwrap_or(false),
-                color: match l.chr.color {
-                    Some(TextColor::Rgb(c)) => c.hex(),
-                    _ => String::new(),
-                },
-                align: match l.align {
-                    Align::Center => "center",
-                    Align::Right => "right",
-                    _ => "left",
-                }
-                .into(),
-                level_slot: lvl.saturating_add(1).clamp(1, 9),
-            },
+            Some((lvl, l)) => {
+                let mut form = DefineNumberForm {
+                    format: l.format.ooxml().to_string(),
+                    text: l.text.clone(),
+                    font: l.chr.font.clone(),
+                    size: l.chr.size.map(|s| s.to_string()),
+                    bold: l.chr.bold,
+                    italic: l.chr.italic,
+                    underline: l.chr.underline,
+                    strike: l.chr.strike,
+                    color: l.chr.color.map(|c| match c {
+                        TextColor::Rgb(rgb) => rgb.hex(),
+                        TextColor::Auto => "auto".into(),
+                    }),
+                    align: match l.align {
+                        Align::Center => "center",
+                        Align::Right => "right",
+                        _ => "left",
+                    }
+                    .into(),
+                    level_slot: lvl.saturating_add(1).clamp(1, 9),
+                    initial_font: None,
+                };
+                form.initial_font = Some(form.font_state());
+                form
+            }
             None => DefineNumberForm::plain(),
         }
     }
@@ -109,15 +160,28 @@ impl DefineNumberForm {
         DefineNumberForm {
             format: "decimal".into(),
             text: "%1.".into(),
-            font: String::new(),
-            size: String::new(),
-            bold: false,
-            italic: false,
-            underline: false,
-            strike: false,
-            color: String::new(),
+            font: None,
+            size: None,
+            bold: None,
+            italic: None,
+            underline: None,
+            strike: None,
+            color: None,
             align: "left".into(),
             level_slot: 1,
+            initial_font: Some(NumberFontState::default()),
+        }
+    }
+
+    fn font_state(&self) -> NumberFontState {
+        NumberFontState {
+            font: self.font.clone(),
+            size: self.size.clone(),
+            bold: self.bold,
+            italic: self.italic,
+            underline: self.underline,
+            strike: self.strike,
+            color: self.color.clone(),
         }
     }
 
@@ -125,12 +189,12 @@ impl DefineNumberForm {
     pub fn chr(&self) -> CharProps {
         CharProps {
             size: Some(self.preview_pt()),
-            font: (!self.font.is_empty()).then(|| self.font.clone()),
-            bold: self.bold.then_some(true),
-            italic: self.italic.then_some(true),
-            underline: self.underline.then_some(Underline::Single),
-            strike: self.strike.then_some(true),
-            color: wordcraft_doc::Rgb::parse(&self.color).map(TextColor::Rgb),
+            font: self.font.as_deref().filter(|s| !s.is_empty()).map(str::to_string),
+            bold: self.bold,
+            italic: self.italic,
+            underline: self.underline,
+            strike: self.strike,
+            color: self.color.as_deref().and_then(wordcraft_doc::Rgb::parse).map(TextColor::Rgb),
             ..Default::default()
         }
     }
@@ -138,7 +202,13 @@ impl DefineNumberForm {
     /// The number's size in the preview, in points: its own size, or 11 pt when unset, clamped to
     /// what the preview's rows can show (4–20 pt).
     pub fn preview_pt(&self) -> f32 {
-        let pt = self.size.trim().parse::<f32>().ok().filter(|pt| pt.is_finite() && (1.0..=1638.0).contains(pt)).unwrap_or(11.0);
+        let pt = self
+            .size
+            .as_deref()
+            .map(str::trim)
+            .and_then(|s| s.parse::<f32>().ok())
+            .filter(|pt| pt.is_finite() && (1.0..=1638.0).contains(pt))
+            .unwrap_or(11.0);
         pt.clamp(4.0, 20.0)
     }
 
@@ -156,28 +226,49 @@ impl DefineNumberForm {
         }
     }
 
-    /// The `para.defineNumber` params this form stands for.
+    /// The `para.defineNumber` params this form stands for. Font fields are emitted only when
+    /// explicitly set or changed from opening, preserving inherited `None` properties and exact
+    /// underline variants on untouched fields.
     pub fn params(&self) -> Value {
         let mut v = json!({
             "format": if self.format.is_empty() { "decimal" } else { self.format.as_str() },
             "text": self.text,
-            "font": self.font,
             "align": if self.align.is_empty() { "left" } else { self.align.as_str() },
-            "bold": self.bold,
-            "italic": self.italic,
-            "underline": self.underline,
-            "strike": self.strike,
         });
-        let size = self.size.trim();
-        if !size.is_empty() {
-            v["size"] = match size.parse::<f64>() {
-                Ok(pt) if pt.is_finite() => json!(pt),
-                _ => json!(size),
+        let init = self.initial_font.as_ref();
+        if init.map_or(self.font.is_some(), |i| self.font != i.font) {
+            v["font"] = match self.font.as_deref().map(str::trim) {
+                Some(f) if !f.is_empty() => json!(f),
+                _ => Value::Null,
             };
-        } else {
-            v["size"] = Value::Null;
         }
-        v["color"] = json!(if wordcraft_doc::Rgb::parse(&self.color).is_some() { self.color.as_str() } else { "auto" });
+        if init.map_or(self.size.is_some(), |i| self.size != i.size) {
+            v["size"] = match self.size.as_deref().map(str::trim) {
+                Some(sz) if !sz.is_empty() => match sz.parse::<f64>() {
+                    Ok(pt) if pt.is_finite() => json!(pt),
+                    _ => json!(sz),
+                },
+                _ => Value::Null,
+            };
+        }
+        if init.map_or(self.bold.is_some(), |i| self.bold != i.bold) {
+            v["bold"] = self.bold.map_or(Value::Null, |b| json!(b));
+        }
+        if init.map_or(self.italic.is_some(), |i| self.italic != i.italic) {
+            v["italic"] = self.italic.map_or(Value::Null, |b| json!(b));
+        }
+        if init.map_or(self.underline.is_some(), |i| self.underline != i.underline) {
+            v["underline"] = self.underline.map_or(Value::Null, |u| json!(u.ooxml()));
+        }
+        if init.map_or(self.strike.is_some(), |i| self.strike != i.strike) {
+            v["strike"] = self.strike.map_or(Value::Null, |b| json!(b));
+        }
+        if init.map_or(self.color.is_some(), |i| self.color != i.color) {
+            v["color"] = match self.color.as_deref().map(str::trim) {
+                Some(c) if !c.is_empty() => json!(c),
+                _ => Value::Null,
+            };
+        }
         v
     }
 
@@ -187,7 +278,7 @@ impl DefineNumberForm {
             size: self.size.clone(),
             bold: self.bold,
             italic: self.italic,
-            underline: self.underline,
+            underline: self.underline.map(|u| u != Underline::None),
             strike: self.strike,
             color: self.color.clone(),
         }
@@ -312,14 +403,27 @@ impl WordForm for DefineNumberForm {
     fn answer(&mut self, answer: ChildAnswer) {
         if let ChildAnswer::Font(font) = answer {
             if let Some(name) = font.bullet_font() {
-                self.font = name;
+                self.font = (!name.is_empty()).then_some(name);
             }
-            self.size = font.size.map(|s| s.to_string()).unwrap_or_default();
-            self.bold = font.bold;
-            self.italic = font.italic;
-            self.underline = font.underline;
-            self.strike = font.strike;
-            self.color = font.color.clone();
+            if font.changed_prop("size") {
+                self.size = font.size.map(|s| s.to_string());
+            }
+            if font.changed_prop("bold") {
+                self.bold = Some(font.bold);
+            }
+            if font.changed_prop("italic") {
+                self.italic = Some(font.italic);
+            }
+            if font.changed_prop("underline") {
+                self.underline = Some(if font.underline { Underline::Single } else { Underline::None });
+            }
+            if font.changed_prop("strike") {
+                self.strike = Some(font.strike);
+            }
+            if font.changed_prop("color") {
+                let c = font.color.trim();
+                self.color = (!c.is_empty()).then(|| c.to_string());
+            }
         }
     }
 }
@@ -383,5 +487,71 @@ mod tests {
         assert_eq!(lv.align, Align::Right);
         assert_eq!((lv.chr.bold, lv.chr.italic, lv.chr.underline, lv.chr.size), (Some(true), Some(true), Some(Underline::Single), Some(14.0)));
         assert_eq!(lv.chr.color, TextColor::parse("C00000"));
+    }
+
+    #[test]
+    fn style_only_edit_preserves_inherited_font_and_double_underline() {
+        let mut app = app_with_numbered();
+        app.run("para.defineNumber", json!({"underline": "double"})).unwrap();
+        let mut form = DefineNumberForm::new(&app);
+        form.format = "upperRoman".into();
+        form.align = "right".into();
+        let params = form.params();
+        let obj = params.as_object().unwrap();
+        for key in ["font", "size", "bold", "italic", "underline", "strike", "color"] {
+            assert!(!obj.contains_key(key), "unchanged font field `{key}` must not be emitted: {params}");
+        }
+        app.run("para.defineNumber", params).unwrap();
+        let lv = level_at(&app, 0);
+        assert_eq!(lv.format, NumFormat::UpperRoman);
+        assert_eq!(lv.align, Align::Right);
+        assert_eq!(lv.chr.bold, None);
+        assert_eq!(lv.chr.italic, None);
+        assert_eq!(lv.chr.color, None);
+        assert_eq!(lv.chr.underline, Some(Underline::Double));
+    }
+
+    #[test]
+    fn font_dialog_answer_emits_only_edited_fields_and_allows_null_reset() {
+        let mut app = app_with_numbered();
+        app.run("para.defineNumber", json!({"underline": "double", "size": 14})).unwrap();
+        let mut form = DefineNumberForm::new(&app);
+        let mut font_form = FontRequest::list_label(form.font_spec()).into_form(&mut app);
+        font_form.color = "C00000".into();
+        font_form.size = None;
+        form.answer(ChildAnswer::Font(Box::new(font_form)));
+        let params = form.params();
+        let obj = params.as_object().unwrap();
+        assert_eq!(obj.get("color"), Some(&json!("C00000")));
+        assert_eq!(obj.get("size"), Some(&Value::Null));
+        for key in ["font", "bold", "italic", "underline", "strike"] {
+            assert!(!obj.contains_key(key), "untouched font field `{key}` must not be emitted: {params}");
+        }
+        app.run("para.defineNumber", params).unwrap();
+        let lv = level_at(&app, 0);
+        assert_eq!(lv.chr.color, TextColor::parse("C00000"));
+        assert_eq!(lv.chr.size, None);
+        assert_eq!(lv.chr.bold, None);
+        assert_eq!(lv.chr.underline, Some(Underline::Double));
+    }
+
+    #[test]
+    fn multilevel_selection_only_updates_focus_level() {
+        let mut app = app_with_numbered();
+        app.run("caret.set", json!({"pos": wordcraft_doc::Pos::body(1, 0)})).unwrap();
+        app.run("para.indent", json!({})).unwrap();
+        let lv0_before = level_at(&app, 0);
+        app.session.sel = wordcraft_engine::Selection { anchor: wordcraft_doc::Pos::body(0, 0), focus: wordcraft_doc::Pos::body(1, 3) };
+        let mut form = DefineNumberForm::new(&app);
+        assert_eq!(form.text, "%2.");
+        form.format = "lowerRoman".into();
+        form.text = "%2)".into();
+        app.run("para.defineNumber", form.params()).unwrap();
+        let lv0 = level_at(&app, 0);
+        let lv1 = level_at(&app, 1);
+        assert_eq!(lv0.format, lv0_before.format);
+        assert_eq!(lv0.text, lv0_before.text);
+        assert_eq!(lv1.format, NumFormat::LowerRoman);
+        assert_eq!(lv1.text, "%2)");
     }
 }

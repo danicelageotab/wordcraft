@@ -90,14 +90,15 @@ pub(crate) struct FontForm {
 }
 
 /// List-label formatting passed into the Font dialog from Define New Bullet or Define New Number Format.
+/// `None` fields leave the dialog seeded with the caret paragraph's inherited formatting.
 pub(crate) struct ListFontSpec {
-    pub font: String,
-    pub size: String,
-    pub bold: bool,
-    pub italic: bool,
-    pub underline: bool,
-    pub strike: bool,
-    pub color: String,
+    pub font: Option<String>,
+    pub size: Option<String>,
+    pub bold: Option<bool>,
+    pub italic: Option<bool>,
+    pub underline: Option<bool>,
+    pub strike: Option<bool>,
+    pub color: Option<String>,
 }
 
 /// What opens the Font dialog over another dialog.
@@ -110,13 +111,13 @@ impl FontRequest {
     pub(crate) fn bullet(form: DefineBulletForm) -> FontRequest {
         FontRequest {
             list_label: Some(ListFontSpec {
-                font: form.font,
-                size: form.size,
-                bold: form.bold,
-                italic: form.italic,
-                underline: false,
-                strike: false,
-                color: form.color,
+                font: (!form.font.is_empty()).then_some(form.font),
+                size: Some(form.size),
+                bold: Some(form.bold),
+                italic: Some(form.italic),
+                underline: Some(false),
+                strike: Some(false),
+                color: Some(form.color),
             }),
         }
     }
@@ -131,16 +132,28 @@ impl FontRequest {
     pub(crate) fn into_form(self, app: &mut WordApp) -> FontForm {
         let mut form = FontForm::read(app);
         if let Some(spec) = self.list_label {
-            if !spec.font.is_empty() {
-                form.font = app.previews.font_shown(&spec.font);
+            if let Some(f) = spec.font.filter(|f| !f.is_empty()) {
+                form.font = app.previews.font_shown(&f);
                 form.font_was = form.font.clone();
             }
-            form.size = spec.size.trim().parse::<f64>().ok();
-            form.bold = spec.bold;
-            form.italic = spec.italic;
-            form.underline = spec.underline;
-            form.strike = spec.strike;
-            form.color = spec.color;
+            if let Some(sz) = spec.size {
+                form.size = sz.trim().parse::<f64>().ok();
+            }
+            if let Some(b) = spec.bold {
+                form.bold = b;
+            }
+            if let Some(i) = spec.italic {
+                form.italic = i;
+            }
+            if let Some(u) = spec.underline {
+                form.underline = u;
+            }
+            if let Some(st) = spec.strike {
+                form.strike = st;
+            }
+            if let Some(c) = spec.color {
+                form.color = c;
+            }
             form.for_bullet = true;
             form.start = form.props();
         }
@@ -267,6 +280,11 @@ impl FontForm {
     /// so a bullet in the text's font keeps following the text.
     pub(crate) fn bullet_font(&self) -> Option<String> {
         (self.font.trim() != self.font_was.trim()).then(|| self.stored(self.font.trim()))
+    }
+
+    /// Whether property `key` in [`Self::props`] differs from when the dialog opened.
+    pub(crate) fn changed_prop(&self, key: &str) -> bool {
+        self.props().get(key) != self.start.get(key)
     }
 
     /// The character properties the fields stand for, fonts by their stored names.

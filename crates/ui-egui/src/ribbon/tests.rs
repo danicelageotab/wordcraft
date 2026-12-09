@@ -90,16 +90,98 @@ fn drop_cap_menu_keeps_the_options() {
     assert_eq!((state.position, state.lines, state.distance, state.font.as_deref()), ("margin", 5, 7.0, Some("Liberation Mono")));
 }
 
-/// Two clicks arm and disarm the painter; the double-click handling then leaves it sticky (#2785).
+/// Double-clicking the Format Painter button leaves it sticky so clicking multiple paragraphs
+/// applies the copied formatting to each one, until Escape or another click turns it off (#2785).
 #[test]
 fn double_click_on_format_painter_makes_it_sticky() {
-    let mut app = WordApp::new(Session::new(wordcraft_doc::Document::from_text("Text")), crate::Services::default());
-    app.run("edit.formatPainter", json!({})).unwrap();
-    assert!(matches!(app.session.painter, Some((_, _, false))), "one click arms it for one use");
-    app.run("edit.formatPainter", json!({})).unwrap();
-    assert!(app.session.painter.is_none(), "the second click of a double-click turns it off");
-    super::home::painter_double_click(&mut app);
-    assert!(matches!(app.session.painter, Some((_, _, true))), "the double-click leaves it sticky");
+    use crate::test_harness::AppFrames as _;
+    use egui::{Event, Key, PointerButton, Pos2, accesskit::Role};
+    use wordcraft_doc::{Pos, props::Align};
+
+    let mut app = WordApp::new(Session::new(wordcraft_doc::Document::from_text("First\nSecond\nThird\nFourth")), crate::Services::default());
+    // Format the first paragraph as bold and centered, leave the other three plain left-aligned.
+    app.run("caret.set", json!({"pos": Pos::body(0, 0)})).unwrap();
+    app.run("caret.set", json!({"pos": Pos::body(0, "First".len()), "extend": true})).unwrap();
+    app.run("format.bold", json!({})).unwrap();
+    app.run("para.align", json!({"value": "center"})).unwrap();
+    app.run("caret.set", json!({"pos": Pos::body(0, 1)})).unwrap();
+    app.ui.language = "en".into();
+
+    let mut h = crate::test_harness::builder().with_size(vec2(1440.0, 900.0)).with_step_dt(1.0 / 60.0).build_ui_state(
+        |ui, app: &mut WordApp| {
+            let ctx = ui.ctx().clone();
+            app.logic(&ctx);
+            app.ui(ui);
+        },
+        app,
+    );
+    crate::test_harness::cjk_stand_in(&h.ctx);
+    crate::test_harness::frames(&mut h, 6);
+
+    let click_at = |h: &mut Harness, at: Pos2| {
+        h.event(Event::PointerMoved(at));
+        h.app_frame();
+        h.event(Event::PointerButton { pos: at, button: PointerButton::Primary, pressed: true, modifiers: Default::default() });
+        h.app_frame();
+        h.event(Event::PointerButton { pos: at, button: PointerButton::Primary, pressed: false, modifiers: Default::default() });
+        h.app_frame();
+    };
+    let double_click_at = |h: &mut Harness, at: Pos2| {
+        h.event(Event::PointerMoved(at));
+        for _ in 0..2 {
+            h.event(Event::PointerButton { pos: at, button: PointerButton::Primary, pressed: true, modifiers: Default::default() });
+            h.app_frame();
+            h.event(Event::PointerButton { pos: at, button: PointerButton::Primary, pressed: false, modifiers: Default::default() });
+            h.app_frame();
+        }
+        // Drain `run_fired` from the second click and let the multi-click window expire.
+        crate::test_harness::frames(h, 40);
+    };
+    let para_point = |h: &mut Harness, para_idx: usize| -> Pos2 {
+        let pos = Pos::body(para_idx, 2);
+        let caret = h.state_mut().session.layout().caret_on(&pos, 0).expect("paragraph caret");
+        crate::canvas::page_to_screen(h.state_mut(), caret.page, caret.x, caret.top + caret.height * 0.5).expect("paragraph on screen")
+    };
+
+    let painter_btn = h.get_by_role_and_label(Role::Button, "Format").rect().center();
+
+    // 1. Double-clicking Format Painter makes it sticky (not cleared).
+    double_click_at(&mut h, painter_btn);
+    assert!(matches!(h.state().session.painter, Some((_, _, true))), "double-click must leave Format Painter sticky");
+    assert!(checked(&h).iter().any(|l| l == "Format"), "sticky Format Painter button must show selected");
+
+    // 2. Clicking multiple paragraphs applies the copied formatting to each and stays sticky.
+    for para_idx in [1, 2] {
+        let pt = para_point(&mut h, para_idx);
+        click_at(&mut h, pt);
+        crate::test_harness::frames(&mut h, 3);
+        let para = h.state().session.doc.para_at(&Pos::body(para_idx, 0)).unwrap();
+        assert_eq!(para.props_of_char(1).bold, Some(true), "paragraph {para_idx} should be bold");
+        assert_eq!(para.props.align, Some(Align::Center), "paragraph {para_idx} should be centered");
+        assert!(matches!(h.state().session.painter, Some((_, _, true))), "sticky painter stays armed after painting paragraph {para_idx}");
+    }
+
+    // 3. Pressing Escape exits sticky mode, so clicking paragraph 4 leaves it unformatted.
+    h.key_press(Key::Escape);
+    crate::test_harness::frames(&mut h, 3);
+    assert!(h.state().session.painter.is_none(), "Escape must disarm sticky Format Painter");
+    let p4 = para_point(&mut h, 3);
+    click_at(&mut h, p4);
+    crate::test_harness::frames(&mut h, 3);
+    let para3 = h.state().session.doc.para_at(&Pos::body(3, 0)).unwrap();
+    assert_ne!(para3.props_of_char(1).bold, Some(true), "paragraph 4 stays plain after Escape");
+    assert_ne!(para3.props.align, Some(Align::Center), "paragraph 4 keeps default alignment after Escape");
+
+    // 4. Single-click arms non-sticky; double-clicking while already armed leaves it sticky;
+    //    a subsequent single-click turns sticky mode off.
+    click_at(&mut h, painter_btn);
+    crate::test_harness::frames(&mut h, 40);
+    assert!(matches!(h.state().session.painter, Some((_, _, false))), "single-click arms non-sticky");
+    double_click_at(&mut h, painter_btn);
+    assert!(matches!(h.state().session.painter, Some((_, _, true))), "double-click while armed still leaves it sticky");
+    click_at(&mut h, painter_btn);
+    crate::test_harness::frames(&mut h, 40);
+    assert!(h.state().session.painter.is_none(), "single-click while sticky turns it off");
 }
 
 /// A 1440 pt window shows the Home tab's Paragraph group whole, not collapsed into one button: its font box and

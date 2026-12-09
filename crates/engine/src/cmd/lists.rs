@@ -295,12 +295,15 @@ pub fn define_bullet(s: &mut Session, v: &Value) -> CmdResult {
     })
 }
 
-/// Define New Number Format (`para.defineNumber`): configure the number style, template text,
-/// start value, font formatting (`font`, `size`, `bold`, `italic`, `underline`, `strike`, `color`),
-/// and alignment. Pass `null` for a font property to reset its override back to inherited. When
-/// every selected paragraph is already in the same list, updates that list's active/focus level in
-/// place so the list stays contiguous without altering other levels; otherwise creates a new
-/// numbered list for the selection (preserving each paragraph's level).
+/// Define New Number Format (`para.defineNumber`): configure the number style, optional Word 2010
+/// custom number pattern (`customFormat`), template text, start value, font formatting (`font`,
+/// `size`, `bold`, `italic`, `underline`, `strike`, `color`), and alignment. Pass `null` for a
+/// font property or `customFormat` to reset it; like [`level_from`], an explicit `format` clears
+/// `custom_format` unless `customFormat` is also supplied (preserving an existing custom pattern
+/// on font/alignment-only edits). When every selected paragraph is already in the same list,
+/// updates that list's active/focus level in place so the list stays contiguous without altering
+/// other levels; otherwise creates a new numbered list for the selection (preserving each
+/// paragraph's level).
 pub fn define_number(s: &mut Session, v: &Value) -> CmdResult {
     let format = match v.get("format") {
         None => None,
@@ -308,6 +311,18 @@ pub fn define_number(s: &mut Session, v: &Value) -> CmdResult {
             let f = f.as_str().ok_or_else(|| CmdError::Params("format must be a string".into()))?;
             Some(NumFormat::from_ooxml(f))
         }
+    };
+    let custom_format = match v.get("customFormat") {
+        None => None,
+        Some(Value::Null) => Some(None),
+        Some(Value::String(cf)) => {
+            if cf.chars().count() <= wordcraft_doc::numbering::MAX_CUSTOM_FORMAT {
+                Some(Some(cf.clone()).filter(|s| !s.is_empty()))
+            } else {
+                Some(None)
+            }
+        }
+        Some(_) => return Err(CmdError::Params("customFormat must be a string or null".into())),
     };
     let text = match v.get("text") {
         None => None,
@@ -375,6 +390,12 @@ pub fn define_number(s: &mut Session, v: &Value) -> CmdResult {
     let apply_level = |lv: &mut Level, set_start: bool| {
         if let Some(fmt) = format {
             lv.format = fmt;
+            // Align with `level_from`: an explicitly requested standard format supersedes
+            // the level's custom pattern unless `customFormat` is also supplied.
+            lv.custom_format = None;
+        }
+        if let Some(cf) = &custom_format {
+            lv.custom_format = cf.clone();
         }
         if let Some(t) = &text {
             lv.text = t.clone();
@@ -1211,5 +1232,68 @@ mod tests {
         assert_eq!(lv1.text, "%2)");
         assert_eq!(lv1.chr.bold, Some(true));
         assert_eq!(labels(&mut s), ["1.", "i)"]);
+    }
+
+    /// GEOAPP-1988 (R2 M1): `para.defineNumber` clears `custom_format` when an explicit `format`
+    /// is supplied without `customFormat`, preserves `custom_format` on font/alignment-only edits
+    /// or when `customFormat` is carried alongside `format`, and rejects wrong-typed values.
+    #[test]
+    fn define_number_clears_or_preserves_custom_format() {
+        for fallback in [NumFormat::Decimal, NumFormat::Bullet, NumFormat::None] {
+            let mut s = Session::new(Document::from_text("First\nSecond"));
+            s.run("select.all", &json!({})).unwrap();
+            let num = s
+                .run(
+                    "list.define",
+                    &json!({"levels": [{
+                        "format": fallback.ooxml(),
+                        "customFormat": "0001, 0002, 0003, ...",
+                        "text": "[%1]",
+                    }]}),
+                )
+                .unwrap()["num"]
+                .as_u64()
+                .unwrap() as u32;
+            s.run("caret.set", &json!({"pos": wordcraft_doc::Pos::body(0, 0)})).unwrap();
+            assert_eq!(labels(&mut s), ["[0001]", "[0002]"], "fallback={fallback:?}");
+
+            // 1. Font/alignment-only edit omits `format` and preserves `[0001]`.
+            s.run("para.defineNumber", &json!({"bold": true, "align": "right"})).unwrap();
+            assert_eq!(labels(&mut s), ["[0001]", "[0002]"], "font/align edit keeps custom_format ({fallback:?})");
+            let lv = s.doc.numbering.level(num, 0).unwrap();
+            assert_eq!(lv.custom_format.as_deref(), Some("0001, 0002, 0003, ..."));
+            assert_eq!(lv.format, fallback);
+            assert_eq!(lv.chr.bold, Some(true));
+            assert_eq!(lv.align, Align::Right);
+
+            // 2. Carrying `customFormat` alongside `format` preserves `[0001]`.
+            s.run("para.defineNumber", &json!({"format": fallback.ooxml(), "customFormat": "0001, 0002, 0003, ...", "color": "008000"})).unwrap();
+            assert_eq!(labels(&mut s), ["[0001]", "[0002]"], "carried customFormat keeps [0001] ({fallback:?})");
+            assert_eq!(s.doc.numbering.level(num, 0).unwrap().chr.color, TextColor::parse("008000"));
+
+            // 3. Explicit `format` without `customFormat` clears `custom_format` (`upperRoman`).
+            s.run("para.defineNumber", &json!({"format": "upperRoman"})).unwrap();
+            assert_eq!(labels(&mut s), ["[I]", "[II]"], "upperRoman replaces [0001] ({fallback:?})");
+            let lv = s.doc.numbering.level(num, 0).unwrap();
+            assert_eq!(lv.format, NumFormat::UpperRoman);
+            assert_eq!(lv.custom_format, None);
+
+            // 4. Restore `[0001]`, then switch to `decimal` without `customFormat` -> `[1]`.
+            s.run("para.defineNumber", &json!({"format": fallback.ooxml(), "customFormat": "0001, 0002, 0003, ..."})).unwrap();
+            assert_eq!(labels(&mut s), ["[0001]", "[0002]"]);
+            s.run("para.defineNumber", &json!({"format": "decimal"})).unwrap();
+            assert_eq!(labels(&mut s), ["[1]", "[2]"], "decimal replaces [0001] ({fallback:?})");
+            assert_eq!(s.doc.numbering.level(num, 0).unwrap().custom_format, None);
+
+            // 5. Explicit `customFormat: null` clears `custom_format`; non-string fails cleanly.
+            s.run("para.defineNumber", &json!({"customFormat": "0001, 0002, 0003, ..."})).unwrap();
+            assert_eq!(labels(&mut s), ["[0001]", "[0002]"]);
+            let before = s.doc.clone();
+            assert!(s.run("para.defineNumber", &json!({"customFormat": 42})).is_err());
+            assert_eq!(s.doc, before);
+            s.run("para.defineNumber", &json!({"customFormat": null})).unwrap();
+            assert_eq!(labels(&mut s), ["[1]", "[2]"]);
+            assert_eq!(s.doc.numbering.level(num, 0).unwrap().custom_format, None);
+        }
     }
 }

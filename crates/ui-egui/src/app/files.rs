@@ -950,6 +950,23 @@ impl WordApp {
         self.session.path.as_ref().map(|p| p.to_string_lossy().to_string())
     }
 
+    /// Put the active document at the front of Recent under [`Self::current_recent_key`]. A
+    /// host-keyed entry gets its display name back when Remove, Clear or eviction dropped it, so the
+    /// entry put back never shows, or reopens as, the raw source ID. `false` when no file is open.
+    pub(crate) fn push_current_recent(&mut self) -> bool {
+        let Some(key) = self.current_recent_key() else {
+            return false;
+        };
+        if !self.ui.recent_names.contains_key(&key)
+            && self.doc_recent_keys.contains_key(&self.session.document_id())
+            && let Some(path) = &self.session.path
+        {
+            self.ui.recent_names.insert(key.clone(), path.to_string_lossy().into_owned());
+        }
+        self.push_recent_path(key);
+        true
+    }
+
     /// Path/filename passed to `file.open` for recent entry `key`.
     pub(crate) fn recent_open_path(&self, key: &str) -> String {
         self.ui.recent_names.get(key).cloned().unwrap_or_else(|| key.to_string())

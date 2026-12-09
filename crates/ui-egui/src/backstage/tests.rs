@@ -1574,3 +1574,29 @@ fn web_recent_inventory_preserves_live_sibling_tab_keys() {
     assert_eq!(fixture.stored.borrow().get("drive:sibling").map(Vec::as_slice), Some(sibling_bytes.as_slice()));
     assert!(!fixture.stored.borrow().contains_key("drive:stale"), "genuinely orphaned key is pruned");
 }
+
+#[test]
+fn web_recent_host_entry_put_back_after_clear_or_remove_keeps_display_name() {
+    let fixture = WebRecentFixture::new();
+    let files = Arc::new(ScriptedFiles::new().in_browser());
+    let mut h = harness(fixture.app(&files, true), egui::vec2(1440.0, 900.0));
+    fixture.host_opens.borrow_mut().push(crate::HostOpen {
+        name: "Same name.docx".into(),
+        source_id: Some("drive:synthetic-1".into()),
+        bytes: Arc::from(docx_bytes("Alpha").as_slice()),
+    });
+    h.run_steps(3);
+    assert_eq!(h.state().ui.recent, vec!["drive:synthetic-1".to_string()]);
+
+    // Clear and Remove drop the entry with its name; the next command puts the open document back,
+    // and the row it gets is named and reopens by the file name, not the raw Drive ID.
+    for (command, params) in [("ui.recentClear", json!({})), ("ui.recentRemove", json!({"path": "drive:synthetic-1"}))] {
+        h.state_mut().run(command, params).unwrap();
+        assert!(h.state().ui.recent.is_empty(), "{command} takes the entry off");
+        assert!(h.state().ui.recent_names.is_empty(), "{command} forgets its name");
+        h.state_mut().run("text.insert", json!({"text": " edit"})).unwrap();
+        assert_eq!(h.state().ui.recent, vec!["drive:synthetic-1".to_string()], "after {command}");
+        assert_eq!(h.state().recent_row_name("drive:synthetic-1"), "Same name.docx", "after {command}");
+        assert_eq!(h.state().recent_open_path("drive:synthetic-1"), "Same name.docx", "after {command}");
+    }
+}

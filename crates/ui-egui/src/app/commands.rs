@@ -668,11 +668,8 @@ impl WordApp {
         // The open document goes to the front of the recent list after every command. The recent
         // commands (`ui.recentRemove`, `ui.recentClear`) return from `ui_command` before this
         // runs, so taking a document off the list is never undone by the re-add (#2716).
-        if let Some(key) = self.current_recent_key() {
-            self.push_recent_path(key);
-            if id == "file.open" && self.services.store_recent.is_some() {
-                let _ = self.flush_prefs();
-            }
+        if self.push_current_recent() && id == "file.open" && self.services.store_recent.is_some() {
+            let _ = self.flush_prefs();
         }
         if !self.session.status.is_empty() {
             // Engine messages are English; the catalog translates the ones it knows.

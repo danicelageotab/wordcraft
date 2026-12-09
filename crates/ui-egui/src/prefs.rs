@@ -42,8 +42,9 @@ pub struct Prefs {
     pub quick_access_toolbar: bool,
     pub recent: Vec<String>,
     /// Display filenames for recent entries keyed by an external host ID (e.g. `drive:<id>` ->
-    /// `Same name.docx`). Absent for entries whose key is already their path/filename.
-    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    /// `Same name.docx`). Absent for entries whose key is already their path/filename. Written even
+    /// when empty: a missing table would make the multi-instance merge drop the names another
+    /// window added, rather than only the entries this one removed.
     pub recent_names: std::collections::BTreeMap<String, String>,
     /// Symbols inserted from the Symbol dialog, most recent first (#321).
     pub recent_symbols: Vec<dialogs_insert::RecentSymbol>,

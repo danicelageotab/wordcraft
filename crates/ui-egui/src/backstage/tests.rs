@@ -1186,3 +1186,65 @@ fn web_recent_already_open_switches_without_store_read_and_remove_clear_forget()
     h.state_mut().run("ui.recentClear", json!({})).unwrap();
     assert!(fixture.stored.borrow().is_empty());
 }
+
+#[test]
+fn web_recent_download_with_different_format_does_not_overwrite_original_entry() {
+    let fixture = WebRecentFixture::new();
+    let files = Arc::new(ScriptedFiles::answering([Picked::Downloaded("report.odt".into())]).in_browser());
+    let mut a = fixture.app(&files, true);
+
+    let original = docx_bytes("Original docx body");
+    a.run("file.open", json!({"path": "report.docx", "data": wordcraft_engine::cmd::insert::base64_encode(&original)})).unwrap();
+    assert_eq!(fixture.stored.borrow().get("report.docx").map(Vec::as_slice), Some(original.as_slice()));
+
+    // Standalone browser Save As to another format returns `Picked::Downloaded` (`records_file() == false`):
+    // it must not overwrite `"report.docx"` in IndexedDB with `.odt` bytes.
+    a.run("text.insert", json!({"text": " modified"})).unwrap();
+    a.run("file.saveAs", json!({"path": "report.odt"})).unwrap();
+    let mut h = harness(a, egui::vec2(1440.0, 900.0));
+    h.run_steps(2);
+
+    assert_eq!(fixture.stored.borrow().get("report.docx").map(Vec::as_slice), Some(original.as_slice()));
+    h.state_mut().run("file.close", json!({"force": true})).unwrap();
+    h.state_mut().run("ui.backstage", json!({"value": true, "page": "open"})).unwrap();
+    h.run_steps(4);
+    recent_row(&h, "report.docx").expect("report row").click();
+    h.run_steps(4);
+
+    assert!(!h.state().ui.backstage);
+    assert_eq!(h.state().session.doc.plain_text(wordcraft_doc::StoryRef::Body), "Original docx body");
+}
+
+#[test]
+fn web_recent_cancelled_password_prompt_does_not_mark_later_host_open_as_save_as() {
+    let fixture = WebRecentFixture::new();
+    let files = Arc::new(ScriptedFiles::answering([Picked::Downloaded("secret.docx".into())]).in_browser());
+    let mut a = fixture.app(&files, true);
+
+    let locked = wordcraft_engine::io::save_bytes_with(
+        "secret.docx",
+        &wordcraft_doc::Document::from_text("Protected copy"),
+        Some("sesame"),
+        &Default::default(),
+    )
+    .expect("serialize encrypted docx");
+    fixture.stored.borrow_mut().insert("secret.docx".into(), locked);
+    a.ui.recent = vec!["secret.docx".into()];
+
+    // Click protected recent doc, then cancel its password prompt.
+    let mut h = file_page(a, "open");
+    recent_row(&h, "secret.docx").expect("secret row").click();
+    h.run_steps(4);
+    assert!(h.state().dialog_host.open_dialogs().iter().any(|d| d.key.as_deref() == Some("password")), "password prompt opened");
+    h.get_by_label("Cancel").click();
+    h.run_steps(4);
+    assert!(h.state().dialog_host.open_dialogs().is_empty(), "password prompt closed after Cancel");
+
+    // A later host `wordcraft:open` of `secret.docx` must cache its new bytes and save with `saveAs: false`.
+    let fresh = docx_bytes("Fresh from host");
+    h.state_mut().run("file.open", json!({"path": "secret.docx", "data": wordcraft_engine::cmd::insert::base64_encode(&fresh)})).unwrap();
+    assert_eq!(fixture.stored.borrow().get("secret.docx").map(Vec::as_slice), Some(fresh.as_slice()));
+    h.state_mut().run("file.save", json!({})).unwrap();
+    h.run_steps(2);
+    assert!(!files.requests()[0].save_as, "host-opened doc after cancelled recent password prompt uses plain Save");
+}

@@ -446,10 +446,17 @@ impl WordApp {
                         }
                         self.recent_reopened.remove(&save.document);
                         Some(path)
-                    } else if save.document == current {
-                        self.session.path.clone()
                     } else {
-                        self.session.with_document(save.document, |s| s.path.clone()).ok().flatten()
+                        let existing = if save.document == current {
+                            self.session.path.clone()
+                        } else {
+                            self.session.with_document(save.document, |s| s.path.clone()).ok().flatten()
+                        };
+                        // Only refresh the existing recent entry when this download wrote that same
+                        // file name/format; a standalone browser Save As to a different name or
+                        // format (e.g. `.doc` -> `.docx`, or `.docx` -> `.odt`) must not overwrite
+                        // the original key with incompatible bytes.
+                        existing.filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy() == save.name))
                     };
                     if let Some(path) = settled_path {
                         let path_str = path.to_string_lossy().to_string();

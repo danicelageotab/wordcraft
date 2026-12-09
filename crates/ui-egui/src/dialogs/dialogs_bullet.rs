@@ -56,7 +56,7 @@ impl DefineBulletForm {
             .and_then(|p| doc.styles.resolve_para(&p.props).numbering)
             .filter(|n| n.num != 0)
             .and_then(|n| doc.numbering.level(n.num, n.level))
-            .filter(|l| l.format == wordcraft_doc::section::NumFormat::Bullet && l.text.chars().count() == 1);
+            .filter(|l| l.is_bullet() && l.text.chars().count() == 1);
         match level {
             Some(l) => DefineBulletForm {
                 ch: l.text.clone(),

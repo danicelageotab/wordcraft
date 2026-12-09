@@ -1,7 +1,7 @@
 use super::block::{Block, Blocks};
 use super::parts::PartKind;
 use super::position::Path;
-use super::{InlineObject, Numbering, numbering, para, section, styles};
+use super::{InlineObject, Numbering, numbering, para, styles};
 
 /// Words in `s`, as Word counts them: tokens separated by whitespace that contain at least one
 /// alphanumeric char, plus each Han ideograph and kana as a word of its own (Chinese and Japanese
@@ -184,7 +184,7 @@ pub(crate) fn story_word_count_of(
                 let n = p.props.numbering.or_else(|| styles.resolve_para(&p.props).numbering).filter(|n| n.num != 0);
                 if let Some(n) = n
                     && let Some((label, def)) = counters.next_label(numbering, n.num, n.level)
-                    && !matches!(def.format, section::NumFormat::Bullet | section::NumFormat::None)
+                    && def.is_numbered()
                 {
                     total = total.saturating_add(count_label_words(&label));
                 }

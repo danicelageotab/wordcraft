@@ -14,7 +14,6 @@ use craft::ui::text::TextField;
 use egui::Ui;
 use serde_json::json;
 use wordcraft_doc::numbering::{Counters, LevelSuffix};
-use wordcraft_doc::section::NumFormat;
 use wordcraft_doc::{Document, Path, Pos, StoryRef};
 
 use super::WordApp;
@@ -311,7 +310,7 @@ pub(super) fn nav_headings(doc: &Document) -> Vec<(Path, u8, String)> {
             .or(rp.numbering)
             .filter(|n| n.num != 0)
             .and_then(|n| counters.next_label(&doc.numbering, n.num, n.level))
-            .filter(|(label, def)| !label.is_empty() && !matches!(def.format, NumFormat::Bullet | NumFormat::None));
+            .filter(|(label, def)| !label.is_empty() && def.is_numbered());
         if let Some(lv) = rp.outline_level {
             let txt = p.plain_text().trim().to_string();
             if txt.is_empty() || rp.style.starts_with("TOC") {

@@ -1,6 +1,6 @@
 //! Numbered REF results, adapted from @Alyosha-dot-shop's patch in #4533.
 
-use super::{Counters, NumFormat, Path, StoryRef};
+use super::{Counters, Path, StoryRef};
 
 /// What a numbered body paragraph shows: the counter value of each level down to its own, the
 /// label each of those levels shows at that point (`["14.", "(a)"]` for 14(a)), and the levels
@@ -59,7 +59,7 @@ pub(crate) fn para_numbers(doc: &wordcraft_doc::Document) -> std::collections::H
         let Some(p) = doc.para(StoryRef::Body, &path) else { continue };
         let Some(n) = p.props.numbering.or_else(|| doc.styles.resolve_para(&p.props).numbering).filter(|n| n.num != 0) else { continue };
         let Some((_, def)) = counters.next_label(&doc.numbering, n.num, n.level) else { continue };
-        if def.format == NumFormat::Bullet {
+        if def.is_bullet() {
             continue;
         }
         let level = usize::from(n.level.min(8));

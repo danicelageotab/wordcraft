@@ -20,6 +20,7 @@ use craft::ui::text::TextField;
 use egui::{Color32, Rect, Ui, pos2, vec2};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use wordcraft_doc::numbering::custom_format_label;
 use wordcraft_doc::props::{Align, CharProps, TextColor, Underline};
 use wordcraft_doc::section::NumFormat;
 
@@ -28,16 +29,20 @@ use super::font::{FontRequest, ListFontSpec};
 use super::host::{Asks, ChildAnswer, WordForm, captioned, open_form};
 use crate::WordApp;
 
-/// Number styles offered in Define New Number Format: OOXML name and sample label.
-pub const NUMBER_STYLES: [(&str, &str); 8] = [
-    ("decimal", "1, 2, 3, …"),
-    ("lowerLetter", "a, b, c, …"),
-    ("upperLetter", "A, B, C, …"),
-    ("lowerRoman", "i, ii, iii, …"),
-    ("upperRoman", "I, II, III, …"),
-    ("decimalZero", "01, 02, 03, …"),
-    ("ordinal", "1st, 2nd, 3rd, …"),
-    ("cardinalText", "One, Two, Three, …"),
+/// Number styles offered in Define New Number Format: OOXML name, optional Word 2010 custom
+/// pattern (`w:format`) written with that name as its fallback, and sample label.
+pub const NUMBER_STYLES: [(&str, Option<&str>, &str); 11] = [
+    ("decimal", None, "1, 2, 3, …"),
+    ("lowerLetter", None, "a, b, c, …"),
+    ("upperLetter", None, "A, B, C, …"),
+    ("lowerRoman", None, "i, ii, iii, …"),
+    ("upperRoman", None, "I, II, III, …"),
+    ("decimalZero", None, "01, 02, 03, …"),
+    ("decimal", Some("001, 002, 003, ..."), "001, 002, 003, …"),
+    ("decimal", Some("0001, 0002, 0003, ..."), "0001, 0002, 0003, …"),
+    ("decimal", Some("00001, 00002, 00003, ..."), "00001, 00002, 00003, …"),
+    ("ordinal", None, "1st, 2nd, 3rd, …"),
+    ("cardinalText", None, "One, Two, Three, …"),
 ];
 
 const PREVIEW_W: f32 = 340.0;
@@ -81,9 +86,10 @@ struct NumberFontState {
 pub struct DefineNumberForm {
     /// OOXML numbering format (`decimal`, `upperRoman`, `lowerLetter`, …).
     pub format: String,
+    /// Optional Word 2010 custom number pattern (`w:format`, e.g. `0001, 0002, 0003, ...`).
+    pub custom_format: Option<String>,
     /// Number format template (e.g. `%1.`, `%1)`, `(%1)`).
     pub text: String,
-    /// The number's own font override; `None` = inherit / unchanged.
     pub font: Option<String>,
     /// The number's size override in points; `None` = inherit / unchanged.
     pub size: Option<String>,
@@ -106,6 +112,12 @@ pub struct DefineNumberForm {
     /// Opening font state so unchanged fields are omitted from `para.defineNumber` params.
     #[serde(skip)]
     initial_font: Option<NumberFontState>,
+    /// Opening format/customFormat so a direct `format` edit clears a carried custom pattern,
+    /// while font/alignment-only edits preserve it.
+    #[serde(skip)]
+    initial_format: Option<String>,
+    #[serde(skip)]
+    initial_custom_format: Option<Option<String>>,
 }
 
 impl DefineNumberForm {
@@ -123,11 +135,14 @@ impl DefineNumberForm {
                     .filter(|n| n.num != 0)
                     .and_then(|n| doc.numbering.level(n.num, n.level).map(|l| (n.level, l)))
             })
-            .filter(|(_, l)| l.format != NumFormat::Bullet && l.format != NumFormat::None);
+            .filter(|(_, l)| l.is_numbered());
         match current {
             Some((lvl, l)) => {
+                let format = l.format.ooxml().to_string();
+                let custom_format = l.custom_format.clone();
                 let mut form = DefineNumberForm {
-                    format: l.format.ooxml().to_string(),
+                    format: format.clone(),
+                    custom_format: custom_format.clone(),
                     text: l.text.clone(),
                     font: l.chr.font.clone(),
                     size: l.chr.size.map(|s| s.to_string()),
@@ -147,6 +162,8 @@ impl DefineNumberForm {
                     .into(),
                     level_slot: lvl.saturating_add(1).clamp(1, 9),
                     initial_font: None,
+                    initial_format: Some(format),
+                    initial_custom_format: Some(custom_format),
                 };
                 form.initial_font = Some(form.font_state());
                 form
@@ -159,6 +176,7 @@ impl DefineNumberForm {
     pub fn plain() -> DefineNumberForm {
         DefineNumberForm {
             format: "decimal".into(),
+            custom_format: None,
             text: "%1.".into(),
             font: None,
             size: None,
@@ -170,6 +188,8 @@ impl DefineNumberForm {
             align: "left".into(),
             level_slot: 1,
             initial_font: Some(NumberFontState::default()),
+            initial_format: Some("decimal".into()),
+            initial_custom_format: Some(None),
         }
     }
 
@@ -212,10 +232,18 @@ impl DefineNumberForm {
         pt.clamp(4.0, 20.0)
     }
 
+    /// Effective custom pattern for preview and `para.defineNumber` params: omitted when `format`
+    /// was changed directly without also updating `custom_format`, matching `para.defineNumber`.
+    fn effective_custom_format(&self) -> Option<&str> {
+        let format_changed_alone = self.initial_format.as_deref().is_some_and(|i| i != self.format)
+            && self.initial_custom_format.as_ref().is_some_and(|i| i == &self.custom_format);
+        if format_changed_alone { None } else { self.custom_format.as_deref().filter(|s| !s.is_empty()) }
+    }
+
     /// Sample label string for 1-based item `n`.
     pub fn sample_label(&self, n: u32) -> String {
         let fmt = NumFormat::from_ooxml(&self.format);
-        let formatted = fmt.format(n);
+        let formatted = custom_format_label(self.effective_custom_format(), fmt, n);
         let token = format!("%{}", self.level_slot.max(1));
         if self.text.contains(&token) {
             self.text.replace(&token, &formatted)
@@ -235,6 +263,9 @@ impl DefineNumberForm {
             "text": self.text,
             "align": if self.align.is_empty() { "left" } else { self.align.as_str() },
         });
+        if let Some(cf) = self.effective_custom_format() {
+            v["customFormat"] = json!(cf);
+        }
         let init = self.initial_font.as_ref();
         if init.map_or(self.font.is_some(), |i| self.font != i.font) {
             v["font"] = match self.font.as_deref().map(str::trim) {
@@ -351,19 +382,28 @@ impl WordForm for DefineNumberForm {
     }
 
     fn body(&mut self, ui: &mut Ui, _cx: &mut FormCx<'_, '_>, asks: &mut Vec<Asks>) -> bool {
-        let style_entries: Vec<Entry<String>> = NUMBER_STYLES.iter().map(|(k, n)| Entry::new((*k).to_string(), Label::from(tl!(n)))).collect();
-        let current_fmt = if self.format.is_empty() { "decimal".to_string() } else { self.format.clone() };
+        let style_entries: Vec<Entry<usize>> = NUMBER_STYLES.iter().enumerate().map(|(i, (_, _, n))| Entry::new(i, Label::from(tl!(n)))).collect();
+        let current_fmt = if self.format.is_empty() { "decimal" } else { self.format.as_str() };
+        let current_custom = self.effective_custom_format();
+        let current_idx = NUMBER_STYLES
+            .iter()
+            .position(|(k, c, _)| *k == current_fmt && *c == current_custom)
+            .or_else(|| current_custom.and_then(|cf| NUMBER_STYLES.iter().position(|(_, c, _)| *c == Some(cf))))
+            .or_else(|| current_custom.is_none().then(|| NUMBER_STYLES.iter().position(|(k, c, _)| *k == current_fmt && c.is_none())).flatten());
         let style_label = Label::from(tl!("Number style:"));
         let chosen = Field::new(style_label.clone())
             .show(ui, |ui, _| {
-                Select::new(style_label.clone(), Bind::given(Mixed::Same(current_fmt.clone())), &style_entries).show(ui).value().cloned()
+                let value = current_idx.map_or(Mixed::Mixed, Mixed::Same);
+                Select::new(style_label.clone(), Bind::given(value), &style_entries).show(ui).value().copied()
             })
             .inner
             .flatten();
-        if let Some(fmt) = chosen {
-            self.format = fmt;
+        if let Some((fmt, custom, _)) = chosen.and_then(|i| NUMBER_STYLES.get(i)) {
+            self.format = (*fmt).to_string();
+            self.custom_format = custom.map(str::to_string);
+            self.initial_format = Some(self.format.clone());
+            self.initial_custom_format = Some(self.custom_format.clone());
         }
-
         let fmt_label = Label::from(tl!("Number format:"));
         Row::new().show(ui, |ui, _| {
             Field::new(fmt_label.clone()).show(ui, |ui, _| {
@@ -553,5 +593,109 @@ mod tests {
         assert_eq!(lv0.text, lv0_before.text);
         assert_eq!(lv1.format, NumFormat::LowerRoman);
         assert_eq!(lv1.text, "%2)");
+    }
+
+    fn app_with_custom_numbered(fallback: NumFormat) -> WordApp {
+        let mut a = WordApp::new(Session::new(wordcraft_doc::Document::from_text("One\nTwo")), crate::Services::default());
+        a.run("select.all", json!({})).unwrap();
+        a.run(
+            "list.define",
+            json!({"levels": [{
+                "format": fallback.ooxml(),
+                "customFormat": "0001, 0002, 0003, ...",
+                "text": "[%1]",
+            }]}),
+        )
+        .unwrap();
+        a.run("caret.set", json!({"pos": wordcraft_doc::Pos::body(0, 0)})).unwrap();
+        a
+    }
+
+    /// GEOAPP-1988 (R2 M1): `DefineNumberForm::new` recognizes custom-format lists under `Bullet`
+    /// and `None` fallbacks via `Level::is_numbered`, previews `[0001]`, preserves `customFormat`
+    /// on font/alignment-only edits, and still falls back to `plain()` for plain bullet/none lists.
+    #[test]
+    fn custom_format_under_bullet_and_none_fallback_loads_and_preserves_on_font_align_edit() {
+        for fallback in [NumFormat::Decimal, NumFormat::Bullet, NumFormat::None] {
+            let mut app = app_with_custom_numbered(fallback);
+            let mut form = DefineNumberForm::new(&app);
+            assert_eq!(form.format, fallback.ooxml(), "fallback={fallback:?}");
+            assert_eq!(form.custom_format.as_deref(), Some("0001, 0002, 0003, ..."), "fallback={fallback:?}");
+            assert_eq!(form.text, "[%1]", "must not reset to plain() for fallback={fallback:?}");
+            assert_eq!(form.sample_label(1), "[0001]");
+
+            // Font + alignment-only edit preserves `customFormat` end to end.
+            form.align = "right".into();
+            let mut font_form = FontRequest::list_label(form.font_spec()).into_form(&mut app);
+            font_form.bold = true;
+            form.answer(ChildAnswer::Font(Box::new(font_form)));
+            let params = form.params();
+            assert_eq!(params["customFormat"], json!("0001, 0002, 0003, ..."));
+            app.run("para.defineNumber", params).unwrap();
+            let lv = level_at(&app, 0);
+            assert_eq!(lv.format, fallback);
+            assert_eq!(lv.custom_format.as_deref(), Some("0001, 0002, 0003, ..."));
+            assert_eq!(lv.text, "[%1]");
+            assert_eq!(lv.align, Align::Right);
+            assert_eq!(lv.chr.bold, Some(true));
+        }
+
+        // Plain bullet and none lists (without a recognized custom format) still reset to plain().
+        for plain_kind in [NumFormat::Bullet, NumFormat::None] {
+            let mut app = WordApp::new(Session::new(wordcraft_doc::Document::from_text("One")), crate::Services::default());
+            app.run("select.all", json!({})).unwrap();
+            app.run("list.define", json!({"levels": [{"format": plain_kind.ooxml(), "text": "•"}]})).unwrap();
+            let form = DefineNumberForm::new(&app);
+            assert_eq!(form.format, "decimal", "plain {plain_kind:?} resets to plain()");
+            assert_eq!(form.custom_format, None);
+            assert_eq!(form.text, "%1.");
+        }
+    }
+
+    /// GEOAPP-1988 (R2 M1): changing a `[0001]` USPTO list to `upperRoman` or `decimal` through
+    /// `DefineNumberForm` clears `custom_format` so the chosen standard format renders instead.
+    #[test]
+    fn changing_custom_format_list_to_standard_format_clears_custom_format() {
+        for fallback in [NumFormat::Decimal, NumFormat::Bullet, NumFormat::None] {
+            let mut app = app_with_custom_numbered(fallback);
+            let mut form = DefineNumberForm::new(&app);
+            form.format = "upperRoman".into();
+            assert_eq!(form.sample_label(1), "[I]", "preview drops carried custom_format on format change");
+            let params = form.params();
+            assert!(params.get("customFormat").is_none(), "format change must not carry old customFormat: {params}");
+            app.run("para.defineNumber", params).unwrap();
+            let lv = level_at(&app, 0);
+            assert_eq!(lv.format, NumFormat::UpperRoman);
+            assert_eq!(lv.custom_format, None);
+        }
+
+        // Switching a Decimal-fallback `[0001]` list to plain `decimal` (clearing `custom_format`,
+        // as picking "1, 2, 3, …" in the dropdown does) clears `lv.custom_format`.
+        let mut app = app_with_custom_numbered(NumFormat::Decimal);
+        let mut form = DefineNumberForm::new(&app);
+        form.format = "decimal".into();
+        form.custom_format = None;
+        assert_eq!(form.sample_label(1), "[1]");
+        let params = form.params();
+        assert!(params.get("customFormat").is_none());
+        app.run("para.defineNumber", params).unwrap();
+        let lv = level_at(&app, 0);
+        assert_eq!(lv.format, NumFormat::Decimal);
+        assert_eq!(lv.custom_format, None);
+
+        // Opening the dialog via harness on a Bullet-fallback `[0001]` list and editing alignment
+        // preserves `[0001]` when confirmed.
+        let app = app_with_custom_numbered(NumFormat::Bullet);
+        let mut h = harness(app);
+        h.run_steps(3);
+        let id = crate::dialogs::open(h.state_mut(), "defineNumber", &json!({})).unwrap();
+        h.run_steps(2);
+        set(&mut h, id, "align", json!("right"));
+        confirm(&mut h, id);
+        let lv = level_at(h.state(), 0);
+        assert_eq!(lv.format, NumFormat::Bullet);
+        assert_eq!(lv.custom_format.as_deref(), Some("0001, 0002, 0003, ..."));
+        assert_eq!(lv.text, "[%1]");
+        assert_eq!(lv.align, Align::Right);
     }
 }

@@ -399,3 +399,27 @@ fn relative_context_is_not_shared_by_different_lists() {
     s.run("references.updateFields", &json!({"all":true})).unwrap();
     assert_eq!(fields(&s)[0].1, "1(a)");
 }
+
+/// GEOAPP-1988: REF \n/\r/\w cross-references resolve `[0001]` custom-format labels even when the
+/// file's `mc:Fallback` `w:numFmt` is `bullet` or `none` (including an implicitly-counted ancestor).
+#[test]
+fn ref_number_switches_resolve_custom_format_over_bullet_or_none_fallback() {
+    for fallback in [wordcraft_doc::section::NumFormat::Bullet, wordcraft_doc::section::NumFormat::None] {
+        let mut s = open(
+            &[
+                para(Some((4, 0)), &marked("_Root", 95, "Patent paragraph")),
+                para(Some((4, 1)), &marked("_Sub", 96, "Sub-claim")),
+                para(Some((4, 1)), &[field(r"REF _Root \n", "STALE"), field(r"REF _Sub \w", "STALE"), field(r"REF _Sub \r", "STALE")].concat()),
+            ]
+            .concat(),
+        );
+        let numbering = std::sync::Arc::make_mut(&mut s.doc.numbering);
+        let lvl0 = &mut numbering.abstracts.iter_mut().find(|a| a.id == 3).unwrap().levels[0];
+        lvl0.format = fallback;
+        lvl0.text = "[%1]".into();
+        lvl0.custom_format = Some("0001, 0002, 0003, ...".into());
+        s.run("references.updateFields", &json!({"all":true})).unwrap();
+        let got: Vec<_> = fields(&s).into_iter().map(|(_, v)| v).collect();
+        assert_eq!(got, ["[0001]", "[0001](a)", "(a)"], "{fallback:?}");
+    }
+}

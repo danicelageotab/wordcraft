@@ -186,17 +186,22 @@ impl StyleIndex {
             let (mut label, mut levels, mut level) = (None, Vec::new(), 0u8);
             if let Some(n) = num
                 && let Some((l, def)) = counters.next_label_indexed(&numbering, n.num, n.level)
-                && def.format != NumFormat::Bullet
+                && !def.is_bullet()
             {
                 let vals = counters.counted_values_indexed(&numbering, n.num);
                 for (k, v) in vals.iter().enumerate().take(usize::from(n.level.min(8)) + 1) {
                     let Some(lv) = numbering.level(n.num, k as u8) else { continue };
-                    if matches!(lv.format, NumFormat::None | NumFormat::Bullet) {
+                    let pads = lv.has_recognized_custom_format();
+                    if !lv.is_numbered() {
                         continue;
                     }
                     let v = v.unwrap_or(lv.start);
-                    let fmt = if def.legal && lv.format != NumFormat::DecimalZero { NumFormat::Decimal } else { lv.format };
-                    levels.push((k as u8, fmt.format(v), def.text.contains(&format!("%{}", k + 1))));
+                    let fmt = if def.legal && !(lv.format == NumFormat::DecimalZero && !pads) { NumFormat::Decimal } else { lv.format };
+                    levels.push((
+                        k as u8,
+                        wordcraft_doc::numbering::custom_format_label(lv.custom_format.as_deref().filter(|_| !def.legal), fmt, v),
+                        def.text.contains(&format!("%{}", k + 1)),
+                    ));
                 }
                 label = Some(l);
                 level = n.level.min(8);

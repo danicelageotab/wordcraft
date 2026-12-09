@@ -1,6 +1,6 @@
 use super::{
-    Block, CharProps, CmdError, CmdResult, Counters, FieldCode, InlineObject, LevelSuffix, NumFormat, OBJ, Paragraph, Path, Pos, Selection, Session,
-    StoryRef, TabAlign, TabLeader, TabStop, Value, delete_selection, p, page_at, page_formats, page_text, sel_result,
+    Block, CharProps, CmdError, CmdResult, Counters, FieldCode, InlineObject, LevelSuffix, OBJ, Paragraph, Path, Pos, Selection, Session, StoryRef,
+    TabAlign, TabLeader, TabStop, Value, delete_selection, p, page_at, page_formats, page_text, sel_result,
 };
 
 /// A table-of-contents title is a heading, not document body: longer titles are rejected
@@ -129,7 +129,7 @@ fn toc_entries(s: &Session, f: &FieldCode) -> Vec<TocEntry> {
             .or_else(|| s.doc.styles.resolve_para(&p.props).numbering)
             .filter(|n| n.num != 0)
             .and_then(|n| counters.next_label(&s.doc.numbering, n.num, n.level))
-            .filter(|(label, def)| !label.is_empty() && !matches!(def.format, NumFormat::Bullet | NumFormat::None))
+            .filter(|(label, def)| !label.is_empty() && def.is_numbered())
             .map(|(label, def)| match def.suffix {
                 LevelSuffix::Tab => {
                     let start = def.indent - def.hanging;

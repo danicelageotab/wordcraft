@@ -1,5 +1,5 @@
 use super::grid::{Exclusion, Grid};
-use super::{Arc, CharProps, Document, FaceRef, FieldCtx, Level, NumFormat, NumeralMode, ParaProps, ResolvedChar, TabLeader};
+use super::{Arc, CharProps, Document, FaceRef, FieldCtx, Level, NumeralMode, ParaProps, ResolvedChar, TabLeader};
 
 /// How a run set in one of Word's symbol fonts (Symbol, Wingdings, Wingdings 2/3, Webdings)
 /// shows its characters. Those fonts are proprietary and usually missing: a substitute has other
@@ -77,7 +77,7 @@ impl<'a> SymbolRun<'a> {
 /// glyph there is an unrelated icon, not a bullet.
 pub(super) fn undrawable_bullet(text: &str, lvl: &Level, rc: &ResolvedChar) -> bool {
     let private = |c: char| matches!(u32::from(c), 0xE000..=0xF8FF | 0xF0000..=0x10FFFF);
-    lvl.format == NumFormat::Bullet
+    lvl.is_bullet()
         && text.chars().any(|c| {
             private(c) && wordcraft_doc::symbol_fonts::symbol_char(&rc.font, c).is_none() && {
                 let r = wordcraft_fonts::word::resolve(&rc.font, rc.bold, rc.italic);

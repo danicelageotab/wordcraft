@@ -17,10 +17,10 @@ pub(super) fn list(s: &mut Session, v: &Value, default: ListKind) -> CmdResult {
         // Is the list's level `i` (with this list's own overrides) the preset's level `i`?
         let level_is = |i: u8, with_text: bool| match (s.doc.numbering.level(n.num, i), want.get(usize::from(i))) {
             (Some(l), Some(w)) => {
-                (w.format == wordcraft_doc::section::NumFormat::Bullet) == (l.format == wordcraft_doc::section::NumFormat::Bullet)
+                w.is_bullet() == l.is_bullet()
                     // A named preset is the same one only in its number style and text: "1." and "A." are
                     // both `%1.`, so picking one over the other changes the list, not switches it off (#4281).
-                    && (!with_text || (w.text == l.text && w.format == l.format))
+                    && (!with_text || (w.text == l.text && w.format == l.format && l.custom_format.is_none()))
             }
             _ => false,
         };
@@ -28,7 +28,7 @@ pub(super) fn list(s: &mut Session, v: &Value, default: ListKind) -> CmdResult {
         // A named preset is told by its first level as well as the paragraph's own, as deeper levels of
         // two presets can look alike; unless the list starts with the other kind of marker (a bullet
         // above numbers, or the reverse), where the paragraph's own level decides.
-        let is_bullet = |i: u8| s.doc.numbering.level(n.num, i).map(|l| l.format == wordcraft_doc::section::NumFormat::Bullet);
+        let is_bullet = |i: u8| s.doc.numbering.level(n.num, i).map(wordcraft_doc::numbering::Level::is_bullet);
         let one_kind_throughout = is_bullet(0) == is_bullet(n.level);
         level_is(n.level, named) && (!named || !one_kind_throughout || level_is(0, true))
     };
@@ -106,16 +106,11 @@ pub(crate) fn resolved_numbering(doc: &wordcraft_doc::Document, story: wordcraft
 }
 
 fn is_numbered_level(doc: &wordcraft_doc::Document, n: NumRef) -> bool {
-    doc.numbering
-        .level(n.num, n.level)
-        .is_some_and(|l| !matches!(l.format, wordcraft_doc::section::NumFormat::Bullet | wordcraft_doc::section::NumFormat::None))
+    doc.numbering.level(n.num, n.level).is_some_and(wordcraft_doc::numbering::Level::is_numbered)
 }
 
 fn is_continuable_numbered(doc: &wordcraft_doc::Document, n: NumRef, target_style: Option<&str>) -> bool {
-    doc.numbering.level(n.num, n.level).is_some_and(|l| {
-        !matches!(l.format, wordcraft_doc::section::NumFormat::Bullet | wordcraft_doc::section::NumFormat::None)
-            && (l.style.is_none() || l.style.as_deref() == target_style)
-    })
+    doc.numbering.level(n.num, n.level).is_some_and(|l| l.is_numbered() && (l.style.is_none() || l.style.as_deref() == target_style))
 }
 
 /// Whether `old` on `para` is a numbered list whose trailing items may be rebound onto `prev`
@@ -703,7 +698,7 @@ pub struct ListButtons {
 pub fn list_buttons(doc: &wordcraft_doc::Document, numbering: Option<NumRef>) -> ListButtons {
     let Some(n) = numbering.filter(|n| n.num != 0) else { return ListButtons::default() };
     let Some(level) = doc.numbering.level(n.num, n.level) else { return ListButtons::default() };
-    let bullets = level.format == wordcraft_doc::section::NumFormat::Bullet;
+    let bullets = level.is_bullet();
     let joined = |i: u8| {
         doc.numbering.level(n.num, i).is_some_and(|l| {
             let own = u32::from(i) + 1;

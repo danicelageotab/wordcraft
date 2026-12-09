@@ -221,6 +221,7 @@ impl WordApp {
                     return Err("only Word documents (.docx, .docm, .dotx, .dotm) and OpenDocument text files (.odt, .ott) can be saved with a password, and it can't be empty".into());
                 }
                 self.session.run("file.encrypt", &json!({"password": pw})).map_err(|e| e.to_string())?;
+                self.forget_current_web_recent();
             }
             // Like a failed native save, a failed serialization or delivery keeps the save stamps.
             let dirty_before = self.session.dirty;
@@ -280,7 +281,7 @@ impl WordApp {
             let document = self.session.document_id();
             let new_file = id == "file.saveAs" || opened_name.as_deref() != Some(name.as_str()) || self.recent_reopened.contains(&document);
             let len = bytes.len();
-            let recent_bytes = self.capture_recent_save_bytes(marked_saved, &bytes);
+            let recent_bytes = self.capture_recent_save_bytes(marked_saved, &name, &bytes);
             // PLAN: assumed `self.host.files()` is the app's `craft::host::Files`.
             let request = PickRequest::save("document").file_name(name.clone()).save_as(marked_saved && new_file);
             let ticket = self.host.files().save(request, bytes);
@@ -307,7 +308,15 @@ impl WordApp {
             let document = self.session.document_id();
             let rev = self.session.rev();
             let pending = ticket.0;
-            self.saves_in_flight.push(SaveInFlight { ticket, name: name.clone(), document, marked_saved: false, rev, undo_stamp: None });
+            self.saves_in_flight.push(SaveInFlight {
+                ticket,
+                name: name.clone(),
+                document,
+                marked_saved: false,
+                rev,
+                undo_stamp: None,
+                recent_bytes: RecentSaveBytes::None,
+            });
             return Ok(json!({
                 "downloaded": name,
                 "pages": plan.pages.len(),
@@ -381,22 +390,10 @@ impl WordApp {
         {
             self.status_long(tl!("Saved. Edits in the formatted view meant writing the Markdown out again, so its own layout wasn't kept."));
         }
-        // A renamed file is the same file: AutoSave keeps covering it, and Recent drops the old name.
-        if r.is_ok()
-            && id == "file.rename"
-            && let Some(old) = old_path.filter(|old| self.session.path.as_ref() != Some(old))
-        {
-            if self.autosave_path.as_ref() == Some(&old) {
-                self.autosave_path = self.session.path.clone();
-            }
-            if self.read_from.as_ref() == Some(&old) {
-                self.read_from = self.session.path.clone();
-            }
-            let old = old.to_string_lossy().to_string();
-            self.ui.recent.retain(|r| *r != old);
-            self.forget_web_recent(&old);
-        }
         if let Ok(v) = &r {
+            if id == "file.rename" {
+                self.sync_renamed_path(old_path);
+            }
             self.keep_web_font(id, &params, v);
             self.keep_web_recent(id, &params, v);
         }
@@ -405,6 +402,33 @@ impl WordApp {
             self.status(e.clone());
         }
         r
+    }
+
+    /// Keep AutoSave, on-disk tracking, Recent, and web recent storage aligned after `file.rename`.
+    fn sync_renamed_path(&mut self, old_path: Option<std::path::PathBuf>) {
+        let Some(old) = old_path.filter(|old| self.session.path.as_ref() != Some(old)) else {
+            return;
+        };
+        if self.autosave_path.as_ref() == Some(&old) {
+            self.autosave_path = self.session.path.clone();
+        }
+        if self.read_from.as_ref() == Some(&old) {
+            self.read_from = self.session.path.clone();
+        }
+        let old = old.to_string_lossy().to_string();
+        self.ui.recent.retain(|r| *r != old);
+        if let Some(new) = self.session.path.as_ref().map(|p| p.to_string_lossy().to_string()) {
+            self.rename_web_recent(&old, &new);
+        } else {
+            self.forget_web_recent(&old);
+        }
+    }
+
+    /// Web: forget the current document's cached recent bytes (e.g. after setting a password).
+    fn forget_current_web_recent(&mut self) {
+        if let Some(path) = self.session.path.as_ref().map(|p| p.to_string_lossy().to_string()) {
+            self.forget_web_recent(&path);
+        }
     }
 
     /// Web: store a font added from bytes, or forget the removed ones ([`Services::store_font`]).
@@ -431,9 +455,16 @@ impl WordApp {
         }
     }
 
-    /// Web: store a document opened from bytes for reopening from Recent, and mark documents
-    /// reopened from browser recent storage so their first hosted Save uses `saveAs: true`.
+    /// Web: store a document opened from bytes for reopening from Recent, invalidate prior
+    /// plaintext after `file.encrypt`, and mark documents reopened from browser recent storage
+    /// so their first hosted Save uses `saveAs: true`.
     fn keep_web_recent(&mut self, id: &str, params: &Value, result: &Value) {
+        if id == "file.encrypt" {
+            if self.session.password.is_some() {
+                self.forget_current_web_recent();
+            }
+            return;
+        }
         if id != "file.open" || result.get("alreadyOpen").and_then(Value::as_bool) == Some(true) {
             return;
         }
@@ -469,11 +500,15 @@ impl WordApp {
     }
 
     /// Capture saved bytes for browser recent storage when the save marks the document saved.
-    fn capture_recent_save_bytes(&self, marked_saved: bool, bytes: &[u8]) -> RecentSaveBytes {
+    fn capture_recent_save_bytes(&self, marked_saved: bool, name: &str, bytes: &[u8]) -> RecentSaveBytes {
         if !marked_saved || self.services.store_recent.is_none() {
             return RecentSaveBytes::None;
         }
-        if bytes.len() <= MAX_RECENT_DOCUMENT_BYTES { RecentSaveBytes::Bytes(bytes.to_vec()) } else { RecentSaveBytes::TooLarge }
+        if self.session.password.is_some() && !wordcraft_engine::io::can_encrypt(name) {
+            log::warn!("recent document {name} is password-protected in a non-encryptable format; not cached");
+            return RecentSaveBytes::Forget;
+        }
+        if bytes.len() <= MAX_RECENT_DOCUMENT_BYTES { RecentSaveBytes::Bytes(bytes.to_vec()) } else { RecentSaveBytes::Forget }
     }
 
     /// User commands can ask for a supported Save As target or an opening password (#55).

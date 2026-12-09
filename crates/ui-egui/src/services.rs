@@ -1,6 +1,9 @@
 /// Largest document kept in browser recent-document storage (32 MiB): keeps IndexedDB bounded
 /// while covering ordinary documents.
 pub const MAX_RECENT_DOCUMENT_BYTES: usize = 32 << 20;
+/// Largest total footprint kept in browser recent-document storage (128 MiB): caps aggregate
+/// IndexedDB usage across recent entries with least-recently-used eviction.
+pub const MAX_RECENT_TOTAL_BYTES: usize = 128 << 20;
 
 /// Outcome of an asynchronous recent-document operation from browser storage (IndexedDB).
 #[derive(Debug)]
@@ -36,6 +39,8 @@ pub struct Services {
     pub store_recent: Option<Box<dyn Fn(&str, &[u8])>>,
     /// Web: forget one stored recent document (removed from Recent, evicted, or oversized).
     pub forget_recent: Option<Box<dyn Fn(&str)>>,
+    /// Web: move a stored recent document from `old` to `new` (`file.rename`).
+    pub rename_recent: Option<Box<dyn Fn(&str, &str)>>,
     /// Web: forget every stored recent document (`ui.recentClear`).
     pub clear_recent: Option<Box<dyn Fn()>>,
     /// Web: start reading the stored recent document `path` for request `id`; the outcome arrives

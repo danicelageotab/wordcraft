@@ -64,6 +64,7 @@ pub fn start() {
                     let ctx = cc.egui_ctx.clone();
                     // Fonts the user added on an earlier visit (#582); the app notices them arrive.
                     font_store::load_all(ctx.clone());
+
                     // The clipboard: the browser's `paste` event (and async clipboard reads for
                     // menu/button Paste) feeds `late_offers`. Our own frame counter advances in
                     // `raw_input_hook` right after `frame_input` (so Frame N's deferred `run_fired`

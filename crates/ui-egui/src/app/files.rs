@@ -463,9 +463,11 @@ impl WordApp {
                         self.push_recent_path(path_str.clone());
                         match std::mem::replace(&mut save.recent_bytes, RecentSaveBytes::None) {
                             RecentSaveBytes::Bytes(bytes) => self.store_web_recent(&path_str, &bytes),
-                            RecentSaveBytes::TooLarge => self.forget_web_recent(&path_str),
+                            RecentSaveBytes::Forget => self.forget_web_recent(&path_str),
                             RecentSaveBytes::None => {}
                         }
+                    } else if matches!(save.recent_bytes, RecentSaveBytes::Forget) {
+                        self.forget_web_recent(&save.name);
                     }
                 }
             } else if save.marked_saved && save.document == current {
@@ -949,6 +951,21 @@ impl WordApp {
         }
     }
 
+    /// Web: move a stored recent document from `old` to `new` after `file.rename`.
+    pub(crate) fn rename_web_recent(&mut self, old: &str, new: &str) {
+        if old == new {
+            return;
+        }
+        if self.stored_web_recent.remove(old) {
+            self.stored_web_recent.insert(new.to_string());
+        }
+        if let Some(rename) = &self.services.rename_recent {
+            rename(old, new);
+        } else if let Some(forget) = &self.services.forget_recent {
+            forget(old);
+        }
+    }
+
     /// Web: forget every stored recent document.
     pub(crate) fn clear_web_recent(&mut self) {
         self.stored_web_recent.clear();
@@ -984,12 +1001,24 @@ impl WordApp {
                     self.ui.recent.retain(|p| {
                         stored.contains(p) || self.stored_web_recent.contains(p) || self.session.find_open(std::path::Path::new(p)).is_some()
                     });
+                    let orphans: Vec<String> = stored
+                        .into_iter()
+                        .filter(|key| {
+                            !self.ui.recent.contains(key)
+                                && !self.stored_web_recent.contains(key)
+                                && self.session.find_open(std::path::Path::new(key)).is_none()
+                        })
+                        .collect();
+                    for key in orphans {
+                        self.forget_web_recent(&key);
+                    }
                 }
                 RecentOpenEvent::Loaded { id, path, bytes } => {
                     if self.pending_recent_open.as_ref().is_none_or(|(pending_id, _)| *pending_id != id) {
                         continue;
                     }
                     self.pending_recent_open = None;
+                    self.stored_web_recent.insert(path.clone());
                     if self.session.find_open(std::path::Path::new(&path)).is_some() {
                         match self.open_file(&path, None) {
                             Ok(_) => {

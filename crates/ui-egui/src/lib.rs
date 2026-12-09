@@ -115,7 +115,7 @@ mod state;
 pub(crate) use app::works_without_document;
 // PLAN: assumed shell-w13 leaves `HostSaveFn` and `Inbox` out of `services` (sh.A14 removes `host_save` and `inbox`).
 pub use app::fonts::ui_fonts;
-pub use services::{MAX_RECENT_DOCUMENT_BYTES, RecentOpenEvent, Services};
+pub use services::{MAX_RECENT_DOCUMENT_BYTES, MAX_RECENT_TOTAL_BYTES, RecentOpenEvent, Services};
 pub use state::{AutoSaveBlock, keeps_everything};
 
 /// A status-bar message and when it stops showing.
@@ -132,8 +132,9 @@ pub(crate) struct Status {
 enum RecentSaveBytes {
     None,
     Bytes(Vec<u8>),
-    /// Over [`MAX_RECENT_DOCUMENT_BYTES`]: drop any older cached copy under that name when settled.
-    TooLarge,
+    /// Over [`MAX_RECENT_DOCUMENT_BYTES`] or password-protected plaintext in a non-encryptable
+    /// format: drop any older cached copy under that name when settled.
+    Forget,
 }
 
 /// A save the browser's picker hasn't finished.

@@ -77,6 +77,26 @@ impl Default for Level {
     }
 }
 
+impl Level {
+    /// Whether this level carries a recognized Word 2010 custom number format pattern
+    /// (see [`custom_pad_width`]), which overrides any `mc:Fallback` `format` (including
+    /// `Bullet` or `None`).
+    pub fn has_recognized_custom_format(&self) -> bool {
+        self.custom_format.as_deref().is_some_and(|p| custom_pad_width(p).is_some())
+    }
+
+    /// Whether this level renders as a bullet rather than a number.
+    pub fn is_bullet(&self) -> bool {
+        self.format == NumFormat::Bullet && !self.has_recognized_custom_format()
+    }
+
+    /// Whether this level renders a numbered label (neither a bullet nor `none`, unless a
+    /// recognized custom format overrides the fallback).
+    pub fn is_numbered(&self) -> bool {
+        !matches!(self.format, NumFormat::Bullet | NumFormat::None) || self.has_recognized_custom_format()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct AbstractNum {
@@ -470,16 +490,15 @@ impl Counters {
         // without w14, so it must not suppress the padded number here. Legal numbering (isLgl)
         // legalizes the padding away (in render_label), not the number: classification is
         // independent of `legal` so a legal level keeps its decimal and its reference label.
-        let custom_active = def.custom_format.as_deref().is_some_and(|p| custom_pad_width(p).is_some());
-        let numeric = def.format != NumFormat::Bullet;
-        let label = if numeric || custom_active { render_label(level_def, &def, &vals, &started) } else { def.text.clone() };
+        let custom_active = def.has_recognized_custom_format();
+        let label = if !def.is_bullet() { render_label(level_def, &def, &vals, &started) } else { def.text.clone() };
         // A "none" level shows its literal text, but has no number of its own for a reference to
         // show (#4985): it is kept as one that shows none - unless a recognized custom pattern
         // gives it a real number.
         let counted = if def.format == NumFormat::None && !custom_active {
             CountedLabel { label: None, levels: Vec::new() }
         } else {
-            CountedLabel { label: (numeric || custom_active).then(|| label.clone()), levels: template_levels(&def.text) }
+            CountedLabel { label: (!def.is_bullet()).then(|| label.clone()), levels: template_levels(&def.text) }
         };
         self.labels.insert((abs.id, lv as u8), counted);
         Some((label, def))
@@ -502,7 +521,7 @@ impl Counters {
         }
         // A deeper item can count a level implicitly without rendering a paragraph there.
         let def = n.level(Some(abs), level.min(8))?;
-        if matches!(def.format, NumFormat::None | NumFormat::Bullet) {
+        if !def.is_numbered() {
             return None;
         }
         let vals = self.state.get(&abs.id).copied().unwrap_or([0; 9]);
@@ -560,7 +579,7 @@ fn render_label<'a>(level_def: impl Fn(usize) -> Option<&'a Level>, def: &Level,
             // format (二 of a Chinese outline becomes 2 in "2.1"); a "none" level stays empty,
             // and a recognized custom pattern renders zero-padded (its padding legalizes away).
             let custom = level.and_then(|l| l.custom_format.as_deref());
-            let pads = custom.is_some_and(|p| custom_pad_width(p).is_some());
+            let pads = level.is_some_and(Level::has_recognized_custom_format);
             let fmt = match level.map_or(NumFormat::Decimal, |l| l.format) {
                 f @ (NumFormat::DecimalZero | NumFormat::None) if !(def.legal && pads) => f,
                 _ if def.legal => NumFormat::Decimal,
@@ -989,6 +1008,44 @@ mod tests {
             let mut c = Counters::default();
             assert_eq!(c.next_label(&n, id, 0).unwrap().0, "[1]", "{fallback:?} fallback legalizes the padding, not the number");
             assert_eq!(c.current_label(&n, id, 0).as_deref(), Some("[1]"), "{fallback:?} fallback still stores a reference label");
+        }
+    }
+
+    #[test]
+    fn custom_format_classification_and_implicit_current_label_override_bullet_or_none_fallback() {
+        for fallback in [NumFormat::None, NumFormat::Bullet] {
+            let recognized = Level { text: "[%1]".into(), format: fallback, custom_format: Some("0001, 0002, 0003, ...".into()), ..Level::default() };
+            assert!(recognized.has_recognized_custom_format(), "{fallback:?}");
+            assert!(!recognized.is_bullet(), "{fallback:?}");
+            assert!(recognized.is_numbered(), "{fallback:?}");
+
+            let unrecognized = Level { text: "[%1]".into(), format: fallback, custom_format: Some("0001, 0008, ...".into()), ..Level::default() };
+            assert!(!unrecognized.has_recognized_custom_format(), "{fallback:?}");
+            assert_eq!(unrecognized.is_bullet(), fallback == NumFormat::Bullet, "{fallback:?}");
+            assert!(!unrecognized.is_numbered(), "{fallback:?}");
+
+            // Advancing only level 1 implicitly counts level 0 without populating `labels[(abs, 0)]`,
+            // exercising `Counters::current_label`'s fallback path.
+            let mut n = Numbering::default();
+            let id = n.add_list(ListKind::Numbered);
+            if let Some(a) = n.abstracts.first_mut() {
+                a.levels[0] = recognized.clone();
+                a.levels[1] = Level { format: NumFormat::LowerLetter, text: "(%2)".into(), ..Level::default() };
+            }
+            let mut c = Counters::default();
+            assert_eq!(c.next_label(&n, id, 1).unwrap().0, "(a)");
+            assert_eq!(c.current_label(&n, id, 0).as_deref(), Some("[0001]"), "{fallback:?}");
+
+            // `Document::story_word_count` counts the `[0001]` label for recognized custom formats
+            // even on Bullet/None fallbacks, and skips it when unrecognized.
+            let mut doc = crate::Document::from_text("Claim");
+            let num_id = std::sync::Arc::make_mut(&mut doc.numbering).add_list(ListKind::Numbered);
+            std::sync::Arc::make_mut(&mut doc.numbering).abstracts[0].levels[0] = recognized;
+            doc.para_mut(crate::StoryRef::Body, &crate::Path::top(0)).unwrap().props.numbering = Some(crate::props::NumRef { num: num_id, level: 0 });
+            assert_eq!(doc.word_count(), 2, "{fallback:?}: [0001] + Claim");
+
+            std::sync::Arc::make_mut(&mut doc.numbering).abstracts[0].levels[0] = unrecognized;
+            assert_eq!(doc.word_count(), 1, "{fallback:?}: unrecognized fallback label is not counted");
         }
     }
 

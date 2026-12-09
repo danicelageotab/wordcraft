@@ -6366,6 +6366,39 @@ fn toc_entries_carry_heading_numbers() {
     assert!(t.contains("1.\tAlpha\t2") && t.contains("2.\tBravo\t3"), "{t}");
 }
 
+/// GEOAPP-1988: TOC entries carry `[0001]` custom-format heading numbers even when `mc:Fallback`
+/// `w:numFmt` is `bullet` or `none`.
+#[test]
+fn toc_entries_carry_custom_format_heading_numbers_over_bullet_or_none_fallback() {
+    for fallback in [wordcraft_doc::section::NumFormat::Bullet, wordcraft_doc::section::NumFormat::None] {
+        let mut s = s();
+        run(&mut s, "references.toc", json!({}));
+        run(&mut s, "caret.docEnd", json!({}));
+        for name in ["Alpha", "Bravo"] {
+            run(&mut s, "text.pageBreak", json!({}));
+            run(&mut s, "text.insert", json!({"text": name}));
+            run(&mut s, "para.heading1", json!({}));
+            run(&mut s, "text.newParagraph", json!({}));
+        }
+        let num = Arc::make_mut(&mut s.doc.numbering).add_list(wordcraft_doc::ListKind::Numbered);
+        let abs_id = s.doc.numbering.num(num).unwrap().abstract_id;
+        let lvl0 = &mut Arc::make_mut(&mut s.doc.numbering).abstracts.iter_mut().find(|a| a.id == abs_id).unwrap().levels[0];
+        lvl0.format = fallback;
+        lvl0.text = "[%1]".into();
+        lvl0.custom_format = Some("0001, 0002, 0003, ...".into());
+        for b in s.doc.body.iter_mut() {
+            if let wordcraft_doc::Block::Para(p) = std::sync::Arc::make_mut(b)
+                && p.props.style.as_deref() == Some("Heading1")
+            {
+                p.props.numbering = Some(wordcraft_doc::props::NumRef { num, level: 0 });
+            }
+        }
+        run(&mut s, "references.updateToc", json!({}));
+        let t = text(&s);
+        assert!(t.contains("[0001]\tAlpha\t2") && t.contains("[0002]\tBravo\t3"), "{fallback:?}: {t}");
+    }
+}
+
 /// A heading above the TOC keeps its index when the entries go in below it, so its page is read
 /// where it is, not `entries` blocks further down.
 #[test]

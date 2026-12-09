@@ -265,9 +265,12 @@ impl ListForm {
                 chars.next();
                 let j = (d as usize).saturating_sub(1).min(LEVELS - 1);
                 let lv = self.levels.get(j);
-                let fmt = if l.legal && j != k { NumFormat::Decimal } else { lv.map(|x| NumFormat::from_ooxml(&x.format)).unwrap_or_default() };
-                // Legal numbering shows the levels above in plain digits, padding included.
-                let custom = lv.map(|x| x.custom_format.as_str()).filter(|c| !c.is_empty() && !(l.legal && j != k));
+                let lv_custom = lv.map(|x| x.custom_format.as_str()).filter(|c| !c.is_empty());
+                let pads = lv_custom.is_some_and(|c| custom_pad_width(c).is_some());
+                let fmt =
+                    if l.legal && (j != k || pads) { NumFormat::Decimal } else { lv.map(|x| NumFormat::from_ooxml(&x.format)).unwrap_or_default() };
+                // Legal numbering legalizes custom padding away on every level, matching render_label.
+                let custom = lv_custom.filter(|_| !l.legal);
                 out.push_str(&custom_format_label(custom, fmt, lv.map(|x| x.start).unwrap_or(1).max(1)));
             } else {
                 out.push(c);
@@ -845,6 +848,19 @@ mod tests {
         let mut c = wordcraft_doc::numbering::Counters::default();
         assert_eq!(c.next_label(n, num, 0).unwrap().0, "[0001]");
         assert_eq!(c.next_label(n, num, 0).unwrap().0, "[0002]");
+    }
+
+    #[test]
+    fn legal_numbering_preview_legalizes_own_custom_format_like_render_label() {
+        for fallback in ["decimal", "bullet", "none", "decimalZero"] {
+            let mut form = ListForm::read(&app());
+            form.levels[0].format = fallback.into();
+            form.levels[0].custom_format = "0001, 0002, 0003, ...".into();
+            form.levels[0].text = "[%1]".into();
+            assert_eq!(form.sample(0), "[0001]", "{fallback} without legal");
+            form.levels[0].legal = true;
+            assert_eq!(form.sample(0), "[1]", "{fallback} with legal matches render_label");
+        }
     }
 
     /// #328: the ribbon opens Define New Multilevel List; OK defines the list and numbers the

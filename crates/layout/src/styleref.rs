@@ -186,14 +186,13 @@ impl StyleIndex {
             let (mut label, mut levels, mut level) = (None, Vec::new(), 0u8);
             if let Some(n) = num
                 && let Some((l, def)) = counters.next_label_indexed(&numbering, n.num, n.level)
-                && (def.format != NumFormat::Bullet
-                    || def.custom_format.as_deref().is_some_and(|p| wordcraft_doc::numbering::custom_pad_width(p).is_some()))
+                && !def.is_bullet()
             {
                 let vals = counters.counted_values_indexed(&numbering, n.num);
                 for (k, v) in vals.iter().enumerate().take(usize::from(n.level.min(8)) + 1) {
                     let Some(lv) = numbering.level(n.num, k as u8) else { continue };
-                    let pads = lv.custom_format.as_deref().is_some_and(|p| wordcraft_doc::numbering::custom_pad_width(p).is_some());
-                    if matches!(lv.format, NumFormat::None | NumFormat::Bullet) && !pads {
+                    let pads = lv.has_recognized_custom_format();
+                    if !lv.is_numbered() {
                         continue;
                     }
                     let v = v.unwrap_or(lv.start);

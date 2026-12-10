@@ -1,0 +1,90 @@
+# Throwaway verification of the GEOAPP-2213 WordCraft fix (Asks #3093) after review R1; lives only on this WIP branch, not for merge.
+# Tree: fix/GEOAPP-2213-recent-new-drive-docs head 5b6621be (main e37ad09d merged, craft-libs pinned at main 70ec8e1d,
+# M1 fix) + one commit that only swaps the craft-libs URL neilcawse/ -> storytold/ (same fork network, same pinned
+# commit; neilcawse/craft-libs returns 404 since about 22:51Z) + this file.
+# `gate` is upstream's own CI gate (cargo xtask ci, same inputs as ci.yml); `focused` runs the wasm lint, the
+# ui-egui and wordcraft-web tests, and negative controls for the fix and for the R1 M1 fix.
+name: verify-card3093
+on:
+  push:
+    branches: ['wip/card3093-verify-r3']
+permissions:
+  contents: read
+jobs:
+  gate:
+    uses: storytold/craft-common-actions/.github/workflows/gate.yml@main
+    with:
+      craft-fonts-ref: b076417b5880bd4154bd22f00695b1d28c6bea83
+      packages: >-
+        pkg-config libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev
+        libgtk-3-dev libfontconfig1-dev libfreetype-dev mesa-vulkan-drivers
+  focused:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    env:
+      CARGO_TERM_COLOR: never
+      HEAD_SHA: 5b6621be9632878d1222b61c5a88e585cb435f76
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: The tree is the PR head, the craft-libs URL swap and this file
+        run: |
+          test "$(git rev-parse HEAD~2)" = "$HEAD_SHA"
+          test "$(git diff --name-only HEAD~1 HEAD)" = ".github/workflows/verify-card3093.yml"
+          test "$(git diff --name-only HEAD~2 HEAD~1 | tr '\n' ' ')" = "Cargo.lock Cargo.toml crates/ui-egui/Cargo.toml "
+          git diff HEAD~2 HEAD~1 | grep '^-[^-]' | cut -c2- | sed 's|neilcawse/craft-libs|storytold/craft-libs|' | sort > /tmp/minus
+          git diff HEAD~2 HEAD~1 | grep '^+[^+]' | cut -c2- | sort > /tmp/plus
+          test -s /tmp/plus && cmp /tmp/minus /tmp/plus
+      - name: System packages
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q pkg-config libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev libgtk-3-dev libfontconfig1-dev libfreetype-dev mesa-vulkan-drivers
+      - name: Toolchain
+        run: |
+          rustup toolchain install 1.99.1 --profile minimal -c clippy,rustfmt -t wasm32-unknown-unknown
+          rustup default 1.99.1
+          cargo --version
+      - name: Cargo.lock matches the manifests
+        run: cargo metadata --locked --format-version 1 > /dev/null
+      - name: fmt
+        run: cargo fmt --check
+      - name: clippy native ui-egui
+        run: cargo clippy --locked -p wordcraft-ui-egui --all-targets --no-deps -- -D warnings
+      - name: clippy wasm wordcraft-web
+        run: cargo clippy --locked -p wordcraft-web --target wasm32-unknown-unknown --bins --no-deps -- -D warnings
+      - name: ui-egui lib tests
+        run: cargo test --locked -p wordcraft-ui-egui --lib
+      - name: wordcraft-web tests
+        run: cargo test --locked -p wordcraft-web
+      - name: Negative control (page answers ignored, new tests kept)
+        if: always()
+        run: |
+          sed -i 's|^        for answer in answers {$|        for answer in answers.into_iter().filter(\|_\| false) {|' crates/ui-egui/src/app/files.rs
+          test "$(git diff --numstat crates/ui-egui/src/app/files.rs | cut -f1)" = 1
+          set +eo pipefail
+          fail=0
+          for t in \
+            backstage::tests::web_recent_new_documents_the_page_names_keep_their_own_entries_after_reload \
+            backstage::tests::web_recent_new_document_saved_before_the_page_names_its_file_keeps_its_own_bytes; do
+            cargo test -q --locked -p wordcraft-ui-egui --lib -- --exact "$t" > neg.log 2>&1
+            rc=$?
+            echo "NEG $t rc=$rc"
+            grep -E "panicked at|left:|right:" neg.log | head -4
+            if [ "$rc" -eq 0 ]; then fail=1; fi
+          done
+          git checkout HEAD -- crates
+          exit "$fail"
+      - name: Negative control (R1 M1 fix removed, its test kept)
+        if: always()
+        run: |
+          sed -i '/^        if let Some(wait) = self.host_file_waits.get_mut(&self.session.document_id()) {$/,+2d' crates/ui-egui/src/app/commands.rs
+          test "$(git diff --numstat crates/ui-egui/src/app/commands.rs | cut -f2)" = 3
+          set +eo pipefail
+          t=backstage::tests::web_recent_new_document_encrypted_before_the_page_names_its_file_caches_no_plaintext
+          cargo test -q --locked -p wordcraft-ui-egui --lib -- --exact "$t" > neg.log 2>&1
+          rc=$?
+          echo "NEG $t rc=$rc"
+          grep -E "panicked at|no plaintext" neg.log | head -4
+          git checkout HEAD -- crates
+          [ "$rc" -ne 0 ] && grep -q "no plaintext is cached under the Drive file" neg.log

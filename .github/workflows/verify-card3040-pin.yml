@@ -1,0 +1,75 @@
+# Throwaway exact-head verification of the GEOAPP-2199 craft-libs pin branch (Asks #3040); lives only on this
+# WIP branch, not for merge. The tree must be chore/GEOAPP-2199-pin-craft-libs-70ec8e1d (309db7bd) plus this file.
+# neilcawse/craft-libs answers 404 since 2026-12-10 ~22:51Z, so git fetches of that URL are routed to
+# storytold/craft-libs, which serves the same commit objects (shared fork network); Cargo.toml and Cargo.lock
+# are untouched, so --locked still checks the committed lockfile. The gate step is upstream's `cargo xtask ci`
+# with the gate's setup (craft-fonts b076417b, craft-i18n, stable + wasm32, cargo-nextest 0.9.150).
+name: verify-card3040-pin
+on:
+  push:
+    branches: ['wip/card3040-pin-verify']
+permissions:
+  contents: read
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_NET_GIT_FETCH_WITH_CLI: 'true'
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  PIN_HEAD: 309db7bd064a22d4b2d37b6960e3c4c96517d664
+jobs:
+  gate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Tree is the pin branch head plus only this workflow
+        run: test "$(git diff --name-only "$PIN_HEAD" HEAD)" = ".github/workflows/verify-card3040-pin.yml"
+      - uses: actions/checkout@v4
+        with:
+          repository: storytold/craft-fonts
+          ref: b076417b5880bd4154bd22f00695b1d28c6bea83
+          path: craft-fonts
+      - uses: storytold/craft-common-actions/actions/checkout-craft-i18n@main
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest@0.9.150
+      - name: Setup
+        run: |
+          echo "CRAFT_FONTS_DIR=$GITHUB_WORKSPACE/craft-fonts" >> "$GITHUB_ENV"
+          echo "CRAFT_FONTS_REQUIRED=1" >> "$GITHUB_ENV"
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost
+          sudo apt-get update -q
+          sudo apt-get install -y -q pkg-config libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev libgtk-3-dev libfontconfig1-dev libfreetype-dev mesa-vulkan-drivers
+          rustup toolchain install stable --profile minimal -c clippy,rustfmt -t wasm32-unknown-unknown
+          rustup default stable
+          git config --global url."https://github.com/storytold/craft-libs.git".insteadOf "https://github.com/neilcawse/craft-libs.git"
+          cargo --version
+      - name: cargo xtask ci
+        run: cargo xtask ci
+      - name: Cargo.lock unchanged
+        run: git diff --exit-code -- Cargo.lock
+  negative-control:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Setup
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q pkg-config libfontconfig1-dev libfreetype-dev
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          git config --global url."https://github.com/storytold/craft-libs.git".insteadOf "https://github.com/neilcawse/craft-libs.git"
+      - name: Bridge test passes at craft-libs 70ec8e1d
+        run: cargo test --locked -p wordcraft-docx --test it -- --exact fixtures::word_watermark_in_some_headers_stays_in_those
+      - name: Bridge test fails at the previous pin 903677d7
+        run: |
+          sed -i 's/70ec8e1d3ad63a3bd99ae6c9e4b45b2950904528/903677d71a648c7a34e8bb0065cba4c8ed0f380f/g' Cargo.toml crates/ui-egui/Cargo.toml Cargo.lock
+          set +e
+          cargo test --locked -p wordcraft-docx --test it -- --exact fixtures::word_watermark_in_some_headers_stays_in_those > neg.log 2>&1
+          rc=$?
+          echo "NEG rc=$rc"
+          grep -E "panicked at|left:|right:|test result" neg.log | head -8
+          [ "$rc" -ne 0 ] && grep -q "panicked at" neg.log

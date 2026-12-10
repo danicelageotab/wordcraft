@@ -155,8 +155,14 @@ pub fn strict_report(
     output: StrictOutput,
 ) -> StrictReport {
     let mut missing = lay.missing_glyphs(doc, display, pages.clone());
-    let any_page = lay.pages.iter().enumerate().any(|(n, _)| pages.as_ref().is_none_or(|r| r.contains(&n)));
-    if any_page && let Some(wm) = &doc.settings.watermark {
+    // The watermark's glyphs count when a page in the range shows it.
+    if let Some(wm) = &doc.settings.watermark
+        && lay
+            .pages
+            .iter()
+            .enumerate()
+            .any(|(n, page)| pages.as_ref().is_none_or(|r| r.contains(&n)) && wm.on_page(page.header_story, page.footer_story))
+    {
         let max = match output {
             StrictOutput::Pdf => wordcraft_pdf::WATERMARK_MAX_CHARS,
             StrictOutput::Png => usize::MAX,

@@ -276,6 +276,8 @@ fn watermark(s: &mut Session, v: &Value) -> CmdResult {
     if let Some(c) = p::str(v, "color").and_then(Rgb::parse) {
         wm.color = c;
     }
+    // Design › Watermark puts it on every page, as Word's does, whichever headers held it.
+    wm.parts = None;
     s.doc.settings.watermark = Some(Watermark { ..wm });
     sel_result(s)
 }

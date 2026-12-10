@@ -264,6 +264,11 @@ pub struct Watermark {
     /// ([`Watermark::frame`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub size: Option<[f32; 2]>,
+    /// The header and footer stories (`Document::parts` ids) that hold the watermark, as read
+    /// from a file where only some of them do (Word keeps it as a shape in each header); `None`:
+    /// every page, as Design › Watermark puts it. craft-wordmodel's `Watermark::parts`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parts: Option<Vec<u32>>,
 }
 
 impl Default for Watermark {
@@ -275,6 +280,7 @@ impl Default for Watermark {
             diagonal: true,
             semitransparent: true,
             size: None,
+            parts: None,
         }
     }
 }
@@ -293,6 +299,14 @@ impl Watermark {
         let width = (across * 0.5).clamp(36.0, 2000.0);
         let chars = self.text.chars().take(200).count().max(1) as f32;
         [width, (width / (0.55 * chars)).clamp(12.0, 400.0)]
+    }
+
+    /// Whether a page showing header story `header` and footer story `footer` shows the watermark.
+    pub fn on_page(&self, header: Option<u32>, footer: Option<u32>) -> bool {
+        match &self.parts {
+            None => true,
+            Some(parts) => [header, footer].into_iter().flatten().any(|p| parts.contains(&p)),
+        }
     }
 }
 

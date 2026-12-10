@@ -3154,6 +3154,31 @@ fn a_watermark_fills_its_box() {
     assert!(wm.iter().all(|f| f.1 > f.2 * 1.01 && (f.1 - wm[0].1).abs() < 1e-6), "{wm:?}");
 }
 
+/// GEOAPP-2199: a watermark only one header holds (as read from a Word file) is drawn on the
+/// pages that show that header, not on the others; one on every page (Design › Watermark) on all.
+#[test]
+fn a_watermark_is_drawn_only_where_its_header_is() {
+    let mut d = Document::new();
+    let marked = d.add_part(wordcraft_doc::PartKind::Header, vec![para_block(Paragraph::with_text("Marked", CharProps::default()))]);
+    let plain = d.add_part(wordcraft_doc::PartKind::Header, vec![para_block(Paragraph::with_text("Plain", CharProps::default()))]);
+    let mut s1 = wordcraft_doc::section::SectionProps::default();
+    s1.headers.default = Some(marked);
+    let mut p1 = Paragraph::with_text("One", CharProps::default());
+    p1.section = Some(Box::new(s1));
+    d.body = vec![para_block(p1), para_block(Paragraph::with_text("Two", CharProps::default()))];
+    d.last_section.headers.default = Some(plain);
+    d.settings.watermark = Some(Watermark { text: "SECRET".into(), parts: Some(vec![marked]), ..Default::default() });
+    let pages = extract_text(&export(&d, &PdfOptions::default()).unwrap());
+    assert_eq!(pages.len(), 2, "{pages:?}");
+    assert!(pages[0].contains("Marked") && pages[0].contains("SECRET"), "{pages:?}");
+    assert!(pages[1].contains("Plain") && !pages[1].contains("SECRET"), "{pages:?}");
+    if let Some(wm) = d.settings.watermark.as_mut() {
+        wm.parts = None;
+    }
+    let pages = extract_text(&export(&d, &PdfOptions::default()).unwrap());
+    assert!(pages.iter().all(|p| p.contains("SECRET")), "{pages:?}");
+}
+
 /// Each glyph drawn as text: its origin and its horizontal and vertical scale, in page space.
 fn glyph_frames(bytes: &[u8]) -> Vec<(f64, f64, f64)> {
     use hayro_interpret::font::Glyph;

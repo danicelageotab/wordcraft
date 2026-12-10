@@ -1800,6 +1800,7 @@ fn watermark_roundtrips() {
             diagonal: false,
             semitransparent: false,
             size: None,
+            parts: None,
         },
         // A box of its own (not Word's default for the page) is kept.
         Watermark { text: "COPY".into(), size: Some([300.0, 80.0]), ..Default::default() },
@@ -1966,6 +1967,34 @@ fn blank_watermark_writes_nothing() {
     let r = rt(&d);
     assert_eq!(r.settings.watermark, None);
     assert!(header_ids(&r).is_empty());
+}
+
+/// GEOAPP-2199: a watermark only one section's header holds is saved in that header alone and
+/// reads back there, through the shared model (the header ids cross the bridge unchanged). Word
+/// files keep it in each header; GeoScribe put it in all 9 headers of a contract that had it in 4.
+#[test]
+fn watermark_stays_in_the_header_that_holds_it() {
+    let mut d = Document::new();
+    let marked = d.add_part(PartKind::Header, vec![para_block(Paragraph::with_text("Marked", CharProps::default()))]);
+    let plain = d.add_part(PartKind::Header, vec![para_block(Paragraph::with_text("Plain", CharProps::default()))]);
+    let mut s1 = SectionProps::default();
+    s1.headers.default = Some(marked);
+    let mut p1 = Paragraph::with_text("One", CharProps::default());
+    p1.section = Some(Box::new(s1));
+    d.body = vec![para_block(p1), para_block(Paragraph::with_text("Two", CharProps::default()))];
+    d.last_section.headers.default = Some(plain);
+    d.settings.watermark = Some(Watermark { parts: Some(vec![marked]), ..Watermark::default() });
+    let bytes = wordcraft_docx::write(&d).expect("write");
+    let z = craft_zip::Archive::open(&bytes, craft_zip::Limits { max_entries: 10_000, max_total_bytes: 64 << 20 }).unwrap();
+    let headers: Vec<String> = z.names().filter(|n| n.starts_with("word/header")).map(|n| n.to_string()).collect();
+    assert_eq!(headers.len(), 2, "{headers:?}");
+    let holding: Vec<String> = headers.iter().filter(|n| part_xml(&bytes, n).contains("<v:shape ")).map(|n| part_xml(&bytes, n)).collect();
+    assert_eq!(holding.len(), 1, "one header holds it");
+    assert!(holding[0].contains("Marked"), "{}", holding[0]);
+    let r = wordcraft_docx::read(&bytes).expect("read");
+    let id = r.sections()[0].1.headers.default;
+    assert_eq!(part_text(&r, id), "Marked");
+    assert_eq!(r.settings.watermark.as_ref().and_then(|w| w.parts.clone()), id.map(|id| vec![id]));
 }
 
 /// A document that uses everything, for second-generation stability checks.

@@ -249,6 +249,24 @@ fn watermark_text_no_font_can_draw_is_refused_and_latin_passes() {
     std::fs::remove_dir_all(d).unwrap();
 }
 
+/// GEOAPP-2199: a watermark only a header no page shows (as read from a Word file that keeps it
+/// in some headers) draws nothing, so its glyphs don't fail the check. Design › Watermark puts it
+/// on every page, as Word's does, keeping the text the user didn't change, and the check sees it.
+#[test]
+fn watermark_no_page_shows_is_left_out_until_design_puts_it_on_every_page() {
+    let text: String = uncovered_many(2).into_iter().collect();
+    let mut doc = watermark(&text);
+    if let Some(wm) = doc.settings.watermark.as_mut() {
+        wm.parts = Some(vec![99]);
+    }
+    let mut s = Session::new(doc);
+    assert_eq!(s.run("file.strictReport", &json!({})).unwrap()["strict"], "passed");
+    s.run("design.watermark", &json!({"diagonal": false})).unwrap();
+    let wm = s.doc.settings.watermark.clone().unwrap();
+    assert_eq!((wm.text, wm.diagonal, wm.parts), (text, false, None));
+    assert_eq!(s.run("file.strictReport", &json!({})).unwrap()["strict"], "failed");
+}
+
 #[test]
 fn wordart_text_effects_keep_their_glyphs_in_the_check() {
     let c = uncovered();

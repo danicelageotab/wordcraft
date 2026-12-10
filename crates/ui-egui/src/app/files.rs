@@ -5,8 +5,8 @@ use craft::ui::dialog::{DialogId, DialogResult, HostedUnsavedChangesDialog, Unsa
 use craft::ui::shell::embed::CloseDecision;
 
 use super::{
-    AutoSaveBlock, HostFileWait, MAX_RECENT, MAX_RECENT_DOCUMENT_BYTES, PromptSave, RecentOpenEvent, RecentSaveBytes, Value, WordApp, file_dialogs,
-    i18n, json, keeps_everything, panes, printing,
+    AutoSaveBlock, HostFileWait, MAX_RECENT, MAX_RECENT_DOCUMENT_BYTES, PromptSave, RecentOpenEvent, RecentSaveBytes, SaveInFlight, Value, WordApp,
+    file_dialogs, i18n, json, keeps_everything, panes, printing,
 };
 
 /// The close operation in progress: the unsaved-changes guard, the command it holds back and the
@@ -436,8 +436,6 @@ impl WordApp {
                 // The page now holds the document as that file (a hosted Save As or first Save, S-L159):
                 // the next Save goes back to it. A download names nothing the app could reopen.
                 if save.marked_saved {
-                    // A hosted Save As the page will answer: it may name the file it stored the document in.
-                    let awaits_host = save.save_as && picked.records_file() && self.services.take_host_saves.is_some();
                     let settled_path = if picked.records_file()
                         && let Some(path) = picked.first_path()
                     {
@@ -461,41 +459,9 @@ impl WordApp {
                         existing.filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy() == save.name))
                     };
                     if let Some(path) = settled_path {
-                        let path_str = path.to_string_lossy().to_string();
-                        // A Save As (hosted, or a standalone download) made the document its own file: it
-                        // is no longer the host source it was opened or reopened as, so a later Encrypt
-                        // forgets this file's cached bytes rather than the source's.
-                        let recent_key = if save.save_as {
-                            self.doc_recent_keys.remove(&save.document);
-                            self.host_file_names.remove(&save.document);
-                            path_str.clone()
-                        } else {
-                            save.recent_key.clone().unwrap_or_else(|| path_str.clone())
-                        };
-                        if recent_key != path_str {
-                            let name = self.host_file_names.get(&save.document).cloned().unwrap_or_else(|| path_str.clone());
-                            self.ui.recent_names.insert(recent_key.clone(), name);
-                        }
-                        self.push_recent_path(recent_key.clone());
-                        let bytes = std::mem::replace(&mut save.recent_bytes, RecentSaveBytes::None);
-                        match &bytes {
-                            RecentSaveBytes::Bytes(bytes) => self.store_web_recent(&recent_key, bytes),
-                            RecentSaveBytes::Forget => self.forget_web_recent(&recent_key),
-                            RecentSaveBytes::None => {}
-                        }
-                        // Until the page names the file, the newest bytes saved under this name go
-                        // with the entry it names (`poll_host_saves`).
-                        if awaits_host {
-                            self.host_file_waits.insert(save.document, HostFileWait { ticket: save.ticket.0, path: path_str, bytes });
-                        } else if let Some(wait) = self.host_file_waits.get_mut(&save.document)
-                            && wait.path == recent_key
-                            && !matches!(bytes, RecentSaveBytes::None)
-                        {
-                            wait.bytes = bytes;
-                        }
-                        if self.services.store_recent.is_some() {
-                            let _ = self.flush_prefs();
-                        }
+                        // A hosted Save As the page will answer: it may name the file it stored the document in.
+                        let awaits_host = save.save_as && picked.records_file() && self.services.take_host_saves.is_some();
+                        self.keep_saved_recent(&mut save, path.to_string_lossy().to_string(), awaits_host);
                     } else if matches!(save.recent_bytes, RecentSaveBytes::Forget) {
                         let forget_key = save.recent_key.as_deref().unwrap_or(&save.name);
                         self.forget_web_recent(forget_key);
@@ -558,6 +524,46 @@ impl WordApp {
             {
                 self.status(e);
             }
+        }
+    }
+
+    /// The Recent entry and browser-stored bytes of a save that settled as the file `path`.
+    /// `awaits_host`: a hosted Save As whose page may still name the file it stored it in
+    /// ([`Self::poll_host_saves`]).
+    fn keep_saved_recent(&mut self, save: &mut SaveInFlight, path: String, awaits_host: bool) {
+        // A Save As (hosted, or a standalone download) made the document its own file: it is no
+        // longer the host source it was opened or reopened as, so a later Encrypt forgets this
+        // file's cached bytes rather than the source's.
+        let recent_key = if save.save_as {
+            self.doc_recent_keys.remove(&save.document);
+            self.host_file_names.remove(&save.document);
+            path.clone()
+        } else {
+            save.recent_key.clone().unwrap_or_else(|| path.clone())
+        };
+        if recent_key != path {
+            let name = self.host_file_names.get(&save.document).cloned().unwrap_or_else(|| path.clone());
+            self.ui.recent_names.insert(recent_key.clone(), name);
+        }
+        self.push_recent_path(recent_key.clone());
+        let bytes = std::mem::replace(&mut save.recent_bytes, RecentSaveBytes::None);
+        match &bytes {
+            RecentSaveBytes::Bytes(bytes) => self.store_web_recent(&recent_key, bytes),
+            RecentSaveBytes::Forget => self.forget_web_recent(&recent_key),
+            RecentSaveBytes::None => {}
+        }
+        // Until the page names the file, the newest bytes saved under this name go with the entry
+        // it names.
+        if awaits_host {
+            self.host_file_waits.insert(save.document, HostFileWait { ticket: save.ticket.0, path, bytes });
+        } else if let Some(wait) = self.host_file_waits.get_mut(&save.document)
+            && wait.path == recent_key
+            && !matches!(bytes, RecentSaveBytes::None)
+        {
+            wait.bytes = bytes;
+        }
+        if self.services.store_recent.is_some() {
+            let _ = self.flush_prefs();
         }
     }
 

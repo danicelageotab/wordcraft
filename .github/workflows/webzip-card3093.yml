@@ -1,0 +1,51 @@
+# Throwaway pre-merge web build of neilcawse/wordcraft#40 head 600758f0 for a GeoSuite integration
+# check (GEOAPP-2213, Asks #3093). Mirrors craft-common-actions release.yml `web`.
+# Lives only on this WIP branch; never merged.
+name: webzip-card3093
+on:
+  push:
+    branches: ['wip/card3093-webzip']
+permissions:
+  contents: read
+jobs:
+  web:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    env:
+      CARGO_TERM_COLOR: never
+      CARGO_INCREMENTAL: 0
+      WORDCRAFT_BUILD_SHA: 600758f0ee1bf4804dd492927f18864350ec1ab3
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: The tree is PR head 600758f0 plus only this workflow file
+        run: test "$(git diff --name-only 600758f0ee1bf4804dd492927f18864350ec1ab3 HEAD)" = ".github/workflows/webzip-card3093.yml"
+      - id: rust
+        uses: storytold/craft-common-actions/actions/rust-channel@main
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ steps.rust.outputs.toolchain }}
+          targets: ${{ steps.rust.outputs.targets }}
+          components: ${{ steps.rust.outputs.components }}
+      - uses: storytold/craft-common-actions/actions/install-trunk@main
+      - uses: storytold/craft-common-actions/actions/checkout-craft-fonts@main
+        with:
+          ref: b076417b5880bd4154bd22f00695b1d28c6bea83
+      - uses: storytold/craft-common-actions/actions/checkout-craft-i18n@main
+      - name: Build and zip (with craft-fonts)
+        env:
+          CRAFT_FONTS_DIR: ${{ github.workspace }}/craft-fonts
+          CRAFT_FONTS_REQUIRED: "1"
+        run: packaging/web/package.sh
+      - name: Hash
+        run: sha256sum dist/release/*.zip && unzip -Z1 dist/release/*.zip | wc -l
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wordcraft-web-600758f0
+          path: dist/release/*.zip
+          if-no-files-found: error
+          compression-level: 0

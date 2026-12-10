@@ -1502,6 +1502,33 @@ fn word_watermark_survives_save() {
     assert_eq!(d2.settings.watermark, None);
 }
 
+/// GEOAPP-2199: a watermark Word has in only some headers reaches WordCraft as in only those
+/// (so it is drawn on their pages only), and is saved in only those, not copied into the others.
+#[test]
+fn word_watermark_in_some_headers_stays_in_those() {
+    let shape = r##"<w:r><w:pict><v:shape id="PowerPlusWaterMarkObject1" type="#_x0000_t136" style="position:absolute;margin-left:0;margin-top:0;width:412pt;height:247pt;rotation:315;z-index:-251657216;mso-position-horizontal:center;mso-position-horizontal-relative:margin;mso-position-vertical:center;mso-position-vertical-relative:margin" o:allowincell="f" fillcolor="silver" stroked="f"><v:fill opacity=".5"/><v:textpath style="font-family:&quot;Calibri&quot;;font-size:1pt" string="DRAFT"/></v:shape></w:pict></w:r>"##;
+    let hdr = |inner: &str, text: &str| format!(r#"<w:hdr {W_NS}><w:p>{inner}<w:r><w:t>{text}</w:t></w:r></w:p></w:hdr>"#);
+    let body = r#"<w:p><w:r><w:t>Body</w:t></w:r></w:p><w:sectPr><w:headerReference w:type="default" r:id="rIdH"/><w:headerReference w:type="first" r:id="rIdF"/><w:titlePg/></w:sectPr>"#;
+    let rels = [("rIdH", "header", "header1.xml"), ("rIdF", "header", "header2.xml")];
+    let (odd, first) = (hdr(shape, "Odd"), hdr("", "First"));
+    let d = wordcraft_docx::read(&docx(body, &rels, &[("word/header1.xml", &odd), ("word/header2.xml", &first)])).unwrap();
+    let only_in = |d: &Document| d.settings.watermark.as_ref().and_then(|w| w.only_in.clone());
+    assert_eq!(only_in(&d), Some([d.last_section.headers.default.unwrap()].into()));
+    let bytes = wordcraft_docx::write(&d).unwrap();
+    let mut z = craft_zip::Archive::open(&bytes, craft_zip::Limits { max_entries: 10_000, max_total_bytes: 64 << 20 }).unwrap();
+    // Each written header: whether it is the odd one, and whether it holds the shape.
+    let mut found: Vec<(bool, bool)> = ["word/header1.xml", "word/header2.xml", "word/header3.xml"]
+        .iter()
+        .filter_map(|name| z.read(name, 16 << 20).unwrap())
+        .map(|x| String::from_utf8(x).unwrap())
+        .map(|xml| (xml.contains(">Odd<"), xml.contains("<v:shape ")))
+        .collect();
+    found.sort();
+    assert_eq!(found, [(false, false), (true, true)], "only the odd header holds it, and no header is added for it");
+    let d2 = wordcraft_docx::read(&bytes).unwrap();
+    assert_eq!(only_in(&d2), Some([d2.last_section.headers.default.unwrap()].into()));
+}
+
 /// Issue #1775: a picture watermark in a header that starts with a table is anchored in a cell
 /// but placed on the page: any VML shape in a header (Word's picture watermark, `o:allowincell="f"`; user-checked
 /// in Word for Mac, the attribute makes no difference) or DrawingML `layoutInCell="0"`. That survives save and reopen; a shape laid out in its cell stays so.

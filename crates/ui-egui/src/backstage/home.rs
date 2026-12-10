@@ -13,14 +13,7 @@ use crate::WordApp;
 
 /// The recent documents as the framework lists them: the app's paths, each named by its file name.
 fn recent_files(app: &WordApp) -> Vec<RecentFile> {
-    app.ui
-        .recent
-        .iter()
-        .map(|path| {
-            let name = std::path::Path::new(path).file_name().map_or_else(|| path.clone(), |n| n.to_string_lossy().into_owned());
-            RecentFile::new(path.as_str(), name)
-        })
-        .collect()
+    app.ui.recent.iter().map(|key| RecentFile::new(key.as_str(), app.recent_row_name(key))).collect()
 }
 
 /// A template card for each of `list` (display label, `file.new` id), named in the interface language.

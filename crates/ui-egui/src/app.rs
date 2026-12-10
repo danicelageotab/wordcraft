@@ -152,6 +152,7 @@ impl WordApp {
             recent_reopened: Default::default(),
             recent_reopened_pending: Default::default(),
             stored_web_recent: Default::default(),
+            doc_recent_keys: Default::default(),
             fallback_chooser: false,
             font_generation: wordcraft_fonts::FontDb::global().generation(),
             #[cfg(test)]
@@ -395,6 +396,7 @@ impl WordApp {
         // draws, for itself.
         self.window_work(ctx);
         self.drain_inbox();
+        self.poll_host_opens();
         self.poll_recent_open();
         crate::keys::tick_paste_wait(self, ctx);
         self.paste_arrived(ctx);

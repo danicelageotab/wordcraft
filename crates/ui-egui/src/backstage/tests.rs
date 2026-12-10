@@ -1054,6 +1054,8 @@ struct WebRecentFixture {
     events: std::rc::Rc<std::cell::RefCell<Vec<crate::RecentOpenEvent>>>,
     open_requests: std::rc::Rc<std::cell::RefCell<Vec<(u64, String)>>>,
     host_opens: std::rc::Rc<std::cell::RefCell<Vec<crate::HostOpen>>>,
+    /// The page's `<app>:saved` answers, for this window only.
+    host_saves: std::rc::Rc<std::cell::RefCell<Vec<crate::HostSaved>>>,
     live_recent_keys: std::rc::Rc<std::cell::RefCell<Option<std::collections::HashSet<String>>>>,
 }
 
@@ -1064,8 +1066,15 @@ impl WebRecentFixture {
             events: std::rc::Rc::new(std::cell::RefCell::new(Vec::new())),
             open_requests: std::rc::Rc::new(std::cell::RefCell::new(Vec::new())),
             host_opens: std::rc::Rc::new(std::cell::RefCell::new(Vec::new())),
+            host_saves: std::rc::Rc::new(std::cell::RefCell::new(Vec::new())),
             live_recent_keys: std::rc::Rc::new(std::cell::RefCell::new(None)),
         }
+    }
+
+    /// Another window (a second GeoSuite tab) of the same browser: it shares this one's recent
+    /// store, but the page answers its own saves.
+    fn sibling(&self) -> Self {
+        Self { stored: self.stored.clone(), ..Self::new() }
     }
 
     /// Build `Services` wired to this store; `auto_reply` delivers `Loaded`/`Missing` immediately
@@ -1080,6 +1089,7 @@ impl WebRecentFixture {
         let open_reqs = self.open_requests.clone();
         let take_events = self.events.clone();
         let take_host_opens = self.host_opens.clone();
+        let take_host_saves = self.host_saves.clone();
         let live_keys = self.live_recent_keys.clone();
         Services {
             store_recent: Some(Box::new(move |path, bytes| {
@@ -1112,6 +1122,7 @@ impl WebRecentFixture {
             take_recent_events: Some(Box::new(move || std::mem::take(&mut *take_events.borrow_mut()))),
             reload_recent_keys: Some(Box::new(move || live_keys.borrow().clone().unwrap_or_default())),
             take_host_opens: Some(Box::new(move || std::mem::take(&mut *take_host_opens.borrow_mut()))),
+            take_host_saves: Some(Box::new(move || std::mem::take(&mut *take_host_saves.borrow_mut()))),
             ..Services::default()
         }
     }
@@ -1651,4 +1662,140 @@ fn web_recent_downloaded_save_of_reopened_host_entry_rebinds_to_its_file() {
     h.state_mut().run("file.encrypt", json!({"password": "pw"})).unwrap();
     assert!(!fixture.stored.borrow().contains_key("Same name.docx"), "no plaintext copy stays cached");
     assert_eq!(fixture.stored.borrow().get("drive:synthetic-1").map(Vec::as_slice), Some(alpha.as_slice()));
+}
+
+/// The `id` the hosted Save As of the active document posted, which the page's `saved` answers.
+fn hosted_save_id(app: &WordApp) -> u64 {
+    app.host_file_waits.get(&app.session.document_id()).map(|wait| wait.ticket).expect("a hosted Save As waits for the page's answer")
+}
+
+/// GeoSuite's New in Drive, in a tab that starts with Recent `prefs`: the blank document's first
+/// save is `Document1.docx` with `saveAs: true`, which the page stores as a new Drive file. The
+/// page's answer comes later ([`answer_saved`]); the saves after it write the same file.
+fn new_in_drive(fixture: &WebRecentFixture, prefs: Option<crate::prefs::Prefs>) -> egui_kittest::Harness<'static, WordApp> {
+    let files = Arc::new(
+        ScriptedFiles::answering([
+            Picked::Saved { path: std::path::PathBuf::from("Document1.docx"), file_type: None },
+            Picked::Downloaded("Document1.docx".into()),
+            Picked::Downloaded("Document1.docx".into()),
+        ])
+        .in_browser(),
+    );
+    let mut a = fixture.app(&files, true);
+    if let Some(prefs) = prefs {
+        a.apply_prefs(prefs);
+    }
+    let mut h = harness(a, egui::vec2(1440.0, 900.0));
+    h.state_mut().run("file.save", json!({})).unwrap();
+    h.run_steps(2);
+    assert!(files.requests()[0].save_as, "the blank's first save is a new file");
+    assert_eq!(h.state().session.path.as_deref(), Some(std::path::Path::new("Document1.docx")));
+    h
+}
+
+/// The page's `saved` answer to the active document's hosted Save As: it is stored in Drive file
+/// `drive_id`, which the page names `drive_name`.
+fn answer_saved(fixture: &WebRecentFixture, h: &mut egui_kittest::Harness<'static, WordApp>, drive_id: &str, drive_name: &str) {
+    let ticket = hosted_save_id(h.state());
+    fixture.host_saves.borrow_mut().push(crate::HostSaved { ticket, name: Some(drive_name.into()), source_id: Some(drive_id.into()) });
+    h.run_steps(2);
+}
+
+fn write_and_save(h: &mut egui_kittest::Harness<'static, WordApp>, text: &str) {
+    h.state_mut().run("text.insert", json!({ "text": text })).unwrap();
+    h.state_mut().run("file.save", json!({})).unwrap();
+    h.run_steps(2);
+}
+
+/// The body text of the document the recent store holds under `key`.
+fn stored_text(fixture: &WebRecentFixture, key: &str) -> Option<String> {
+    let bytes = fixture.stored.borrow().get(key).cloned()?;
+    Some(wordcraft_engine::io::open_bytes("stored.docx", &bytes).expect("valid docx").plain_text(wordcraft_doc::StoryRef::Body))
+}
+
+/// GEOAPP-2213: every New in Drive document is `Document1.docx` to the app, so two of them shared
+/// one Recent entry and the second overwrote the first. The page's answer names the Drive file
+/// each is stored in; Recent keeps each under it, shows the page's name, and reopens it after a
+/// reload.
+#[test]
+fn web_recent_new_documents_the_page_names_keep_their_own_entries_after_reload() {
+    let first_tab = WebRecentFixture::new();
+    let mut alpha = new_in_drive(&first_tab, None);
+    answer_saved(&first_tab, &mut alpha, "drive:new-alpha", "Alpha.docx");
+    write_and_save(&mut alpha, "Alpha body");
+    let after_first = alpha.state().prefs();
+    drop(alpha);
+
+    // A second New in Drive in another tab, which starts with the first tab's Recent.
+    let second_tab = first_tab.sibling();
+    let mut bravo = new_in_drive(&second_tab, Some(after_first));
+    answer_saved(&second_tab, &mut bravo, "drive:new-bravo", "Bravo.docx");
+    write_and_save(&mut bravo, "Bravo body");
+    let saved_prefs_json = serde_json::to_string(&bravo.state().prefs()).expect("serialize prefs");
+    drop(bravo);
+
+    let prefs: crate::prefs::Prefs = serde_json::from_str(&saved_prefs_json).expect("deserialize prefs");
+    assert_eq!(prefs.recent, vec!["drive:new-bravo".to_string(), "drive:new-alpha".to_string()]);
+    assert_eq!(prefs.recent_names.get("drive:new-alpha").map(String::as_str), Some("Alpha.docx"));
+    assert_eq!(prefs.recent_names.get("drive:new-bravo").map(String::as_str), Some("Bravo.docx"));
+    assert_eq!(stored_text(&first_tab, "drive:new-alpha").as_deref(), Some("Alpha body"));
+    assert_eq!(stored_text(&first_tab, "drive:new-bravo").as_deref(), Some("Bravo body"));
+    assert!(!first_tab.stored.borrow().contains_key("Document1.docx"), "nothing is left under the untitled name");
+
+    // After a reload, each row is named for its Drive file and reopens that document's text.
+    let reloaded = first_tab.sibling();
+    let mut a = reloaded.app(&Arc::new(ScriptedFiles::new().in_browser()), true);
+    a.apply_prefs(prefs);
+    let mut h = file_page(a, "home");
+    for (name, body) in [("Alpha.docx", "Alpha body"), ("Bravo.docx", "Bravo body")] {
+        h.state_mut().run("ui.backstage", json!({"value": true, "page": "home"})).unwrap();
+        h.run_steps(4);
+        recent_row(&h, name).unwrap_or_else(|| panic!("a Recent row named {name}")).click();
+        h.run_steps(4);
+        assert!(!h.state().ui.backstage, "{name} reopens");
+        assert!(h.state().backstage_state.open_error.is_none(), "{name} reopens without an error");
+        assert_eq!(h.state().session.doc.plain_text(wordcraft_doc::StoryRef::Body), body);
+    }
+}
+
+/// GEOAPP-2213: the page answers once its Drive create finishes. By then the document may have
+/// been saved again, and another tab's new document may have written the untitled entry the two
+/// share: the entry the answer names gets this document's newest bytes, never the other tab's,
+/// and keeps the page's name through later saves.
+#[test]
+fn web_recent_new_document_saved_before_the_page_names_its_file_keeps_its_own_bytes() {
+    let first_tab = WebRecentFixture::new();
+    let second_tab = first_tab.sibling();
+    let mut alpha = new_in_drive(&first_tab, None);
+    write_and_save(&mut alpha, "Alpha body");
+    let mut bravo = new_in_drive(&second_tab, None);
+    write_and_save(&mut bravo, "Bravo body");
+    assert_eq!(stored_text(&first_tab, "Document1.docx").as_deref(), Some("Bravo body"), "both tabs wrote the untitled entry");
+
+    answer_saved(&first_tab, &mut alpha, "drive:new-alpha", "Alpha.docx");
+    answer_saved(&second_tab, &mut bravo, "drive:new-bravo", "Bravo.docx");
+    assert_eq!(stored_text(&first_tab, "drive:new-alpha").as_deref(), Some("Alpha body"));
+    assert_eq!(stored_text(&first_tab, "drive:new-bravo").as_deref(), Some("Bravo body"));
+    assert!(!first_tab.stored.borrow().contains_key("Document1.docx"));
+    assert_eq!(alpha.state().ui.recent, vec!["drive:new-alpha".to_string()]);
+
+    write_and_save(&mut alpha, " again");
+    assert_eq!(alpha.state().ui.recent, vec!["drive:new-alpha".to_string()]);
+    assert_eq!(alpha.state().recent_row_name("drive:new-alpha"), "Alpha.docx");
+    assert_eq!(stored_text(&first_tab, "drive:new-alpha").as_deref(), Some("Alpha body again"));
+    assert_eq!(stored_text(&first_tab, "drive:new-bravo").as_deref(), Some("Bravo body"));
+}
+
+/// A page that stores the save without naming a file of its own (a local file, or a shell that
+/// predates GEOAPP-2213) leaves the document's Recent entry under the document's name.
+#[test]
+fn web_recent_new_document_the_page_does_not_name_stays_under_its_own_name() {
+    let fixture = WebRecentFixture::new();
+    let mut h = new_in_drive(&fixture, None);
+    let ticket = hosted_save_id(h.state());
+    fixture.host_saves.borrow_mut().push(crate::HostSaved { ticket, name: None, source_id: None });
+    h.run_steps(2);
+    write_and_save(&mut h, "Local body");
+    assert_eq!(h.state().ui.recent, vec!["Document1.docx".to_string()]);
+    assert_eq!(stored_text(&fixture, "Document1.docx").as_deref(), Some("Local body"));
 }

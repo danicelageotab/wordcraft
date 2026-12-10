@@ -198,6 +198,8 @@ impl WordApp {
             recent_reopened_pending: _,
             stored_web_recent: _,
             doc_recent_keys: _,
+            host_file_waits: _,
+            host_file_names: _,
             recovery_seen: _,
             no_document: _,
             windows: _,

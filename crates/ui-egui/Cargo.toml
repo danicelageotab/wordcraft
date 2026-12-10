@@ -17,7 +17,7 @@ craft = { workspace = true, features = [
     "text-find", "web-api", "web-host", "window",
 ] }
 craft-html = { workspace = true }
-craft-fonts-build = { git = "https://github.com/neilcawse/craft-libs.git", rev = "903677d71a648c7a34e8bb0065cba4c8ed0f380f" }
+craft-fonts-build = { git = "https://github.com/neilcawse/craft-libs.git", rev = "74d7d99c46be34185702a05354fdc4b5595010b1" }
 wordcraft-geom = { workspace = true, features = ["image"] }
 wordcraft-doc = { workspace = true }
 wordcraft-fonts = { workspace = true }
@@ -77,7 +77,7 @@ craft-ui-test-kit = { workspace = true }
 craft = { workspace = true, features = ["ui-testing"] }
 
 [build-dependencies]
-craft-fonts-build = { git = "https://github.com/neilcawse/craft-libs.git", rev = "903677d71a648c7a34e8bb0065cba4c8ed0f380f", features = ["subset"] }
+craft-fonts-build = { git = "https://github.com/neilcawse/craft-libs.git", rev = "74d7d99c46be34185702a05354fdc4b5595010b1", features = ["subset"] }
 serde_json = { workspace = true }
 toml = "1"
 

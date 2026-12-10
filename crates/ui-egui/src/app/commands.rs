@@ -430,6 +430,8 @@ impl WordApp {
             self.read_from = self.session.path.clone();
         }
         if let Some(key) = self.doc_recent_keys.get(&self.session.document_id()).cloned() {
+            // The user's new name is the document's name in Recent, not the page's for the file.
+            self.host_file_names.remove(&self.session.document_id());
             if let Some(new) = self.session.path.as_ref().map(|p| p.to_string_lossy().to_string()) {
                 self.ui.recent_names.insert(key, new);
             }
@@ -490,6 +492,7 @@ impl WordApp {
         // no longer the host file, so Recent, Encrypt and Save never treat it as that entry.
         if self.session.path.is_none() {
             self.doc_recent_keys.remove(&self.session.document_id());
+            self.host_file_names.remove(&self.session.document_id());
             return;
         }
         if id != "file.open" || result.get("alreadyOpen").and_then(Value::as_bool) == Some(true) {

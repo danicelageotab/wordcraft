@@ -10761,6 +10761,17 @@ fn colour_commands_take_any_custom_hex() {
     assert_eq!(s.doc.settings.page_color, wordcraft_doc::Rgb::parse("123ABC"));
 }
 
+/// GEOAPP-2199: Design › Watermark puts the watermark on every page, also over one a file had in
+/// only some of its headers.
+#[test]
+fn design_watermark_goes_on_every_page() {
+    let mut s = Session::new(wordcraft_doc::Document::from_text("One"));
+    s.doc.settings.watermark = Some(wordcraft_doc::Watermark { only_in: Some([7].into()), ..Default::default() });
+    run(&mut s, "design.watermark", json!({"text": "CONFIDENTIAL"}));
+    let wm = s.doc.settings.watermark.clone().expect("a watermark");
+    assert_eq!((wm.text.as_str(), wm.only_in), ("CONFIDENTIAL", None));
+}
+
 /// #2786: Define New Bullet puts the selection in a list of its own: the character, its font and
 /// its alignment at the levels the paragraphs use, each paragraph keeping its level. A list that
 /// already uses the same character is left alone, defining again never toggles the bullet off,

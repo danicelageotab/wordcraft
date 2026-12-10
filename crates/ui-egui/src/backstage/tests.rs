@@ -1786,6 +1786,24 @@ fn web_recent_new_document_saved_before_the_page_names_its_file_keeps_its_own_by
     assert_eq!(stored_text(&first_tab, "drive:new-bravo").as_deref(), Some("Bravo body"));
 }
 
+/// GEOAPP-2213: a password set before the page names the new document's Drive file drops the
+/// plaintext the hosted Save As kept for that file, so the page's answer caches none of it.
+#[test]
+fn web_recent_new_document_encrypted_before_the_page_names_its_file_caches_no_plaintext() {
+    let fixture = WebRecentFixture::new();
+    let mut h = new_in_drive(&fixture, None);
+    write_and_save(&mut h, "Secret body");
+    assert_eq!(stored_text(&fixture, "Document1.docx").as_deref(), Some("Secret body"));
+
+    h.state_mut().run("file.encrypt", json!({"password": "pw"})).unwrap();
+    assert!(!fixture.stored.borrow().contains_key("Document1.docx"), "file.encrypt forgets the plaintext");
+    answer_saved(&fixture, &mut h, "drive:new-secret", "Secret.docx");
+    assert_eq!(h.state().ui.recent, vec!["drive:new-secret".to_string()]);
+    assert_eq!(h.state().recent_row_name("drive:new-secret"), "Secret.docx");
+    assert!(!fixture.stored.borrow().contains_key("drive:new-secret"), "no plaintext is cached under the Drive file");
+    assert!(!fixture.stored.borrow().contains_key("Document1.docx"));
+}
+
 /// A page that stores the save without naming a file of its own (a local file, or a shell that
 /// predates GEOAPP-2213) leaves the document's Recent entry under the document's name.
 #[test]

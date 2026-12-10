@@ -446,10 +446,15 @@ impl WordApp {
         }
     }
 
-    /// Web: forget the current document's cached recent bytes (e.g. after setting a password).
+    /// Web: forget the current document's cached recent bytes (e.g. after setting a password),
+    /// and the bytes a hosted Save As keeps for the file the page has yet to name, so its answer
+    /// stores none of that plaintext either ([`Self::poll_host_saves`]).
     fn forget_current_web_recent(&mut self) {
         if let Some(key) = self.current_recent_key() {
             self.forget_web_recent(&key);
+        }
+        if let Some(wait) = self.host_file_waits.get_mut(&self.session.document_id()) {
+            wait.bytes = RecentSaveBytes::Forget;
         }
     }
 

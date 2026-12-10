@@ -165,7 +165,8 @@ struct HostFileWait {
     ticket: u64,
     /// The file name the save settled under, the document's own name for that file.
     path: String,
-    /// The newest bytes saved under `path` while waiting, for the Recent entry the answer names.
+    /// The newest bytes saved under `path` while waiting, for the Recent entry the answer names;
+    /// `Forget` once a password is set, so no plaintext reaches that entry.
     bytes: RecentSaveBytes,
 }
 

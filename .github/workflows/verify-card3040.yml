@@ -2,8 +2,8 @@
 # (craft-libs pin/web-host sourceId) + craft-libs pinned to neilcawse/craft-libs#15 head + the bridge test.
 # Lives only on this WIP branch; not for merge. Run 2 (48484729106) passed fmt, native workspace clippy,
 # xtask layers, xtask wasm and the tests; this run is the lockfile, the wasm clippy of wordcraft-web on
-# the toolchain the earlier wasm verification used (stable 1.100's drop_non_drop fires in crates/fonts,
-# which this branch doesn't change), and the negative control (run 2's broke on a duplicated lock entry).
+# the toolchain and flags the earlier wasm verification used (`--no-deps`: drop_non_drop fires in
+# crates/fonts on wasm32, which this branch doesn't change and the upstream gate does not clippy for wasm), and the negative control (run 2's broke on a duplicated lock entry).
 name: verify-card3040
 on:
   push:
@@ -34,7 +34,9 @@ jobs:
       - name: Cargo.lock is up to date
         run: cargo metadata --locked --format-version 1 > /dev/null
       - name: clippy wasm wordcraft-web
-        run: cargo clippy --locked -p wordcraft-web --target wasm32-unknown-unknown --bins -- -D warnings
+        run: cargo clippy --locked -p wordcraft-web --target wasm32-unknown-unknown --bins --no-deps -- -D warnings
+      - name: check wasm wordcraft-web
+        run: cargo check --locked -p wordcraft-web --target wasm32-unknown-unknown --bins
   negative-control:
     runs-on: ubuntu-24.04
     timeout-minutes: 90

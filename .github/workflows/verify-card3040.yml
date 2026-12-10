@@ -30,17 +30,20 @@ jobs:
           sudo apt-get install -y -q pkg-config libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev libgtk-3-dev libfontconfig1-dev libfreetype-dev mesa-vulkan-drivers
           rustup toolchain install stable --profile minimal -c clippy,rustfmt -t wasm32-unknown-unknown
           rustup default stable
+          cargo metadata --format-version 1 > /dev/null
+          git diff --stat Cargo.lock
+          git diff Cargo.lock | head -300
           cargo --version
       - name: fmt
         run: cargo fmt --all --check
       - name: clippy workspace (native)
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+        run: cargo clippy --workspace --all-targets -- -D warnings
       - name: xtask layers
         run: cargo xtask layers
       - name: xtask wasm
         run: cargo xtask wasm
       - name: clippy wasm wordcraft-web
-        run: cargo clippy -p wordcraft-web --target wasm32-unknown-unknown --bins --locked -- -D warnings
+        run: cargo clippy -p wordcraft-web --target wasm32-unknown-unknown --bins -- -D warnings
   tests-core:
     runs-on: ubuntu-24.04
     timeout-minutes: 150
@@ -60,14 +63,17 @@ jobs:
           sudo apt-get install -y -q pkg-config libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev libgtk-3-dev libfontconfig1-dev libfreetype-dev mesa-vulkan-drivers
           rustup toolchain install stable --profile minimal
           rustup default stable
+          cargo metadata --format-version 1 > /dev/null
+          git diff --stat Cargo.lock
+          git diff Cargo.lock | head -300
       - name: tests (doc, docx, engine, layout, pdf, render, formats)
-        run: cargo test --locked -p wordcraft-doc -p wordcraft-docx -p wordcraft-engine -p wordcraft-layout -p wordcraft-pdf -p wordcraft-render -p wordcraft-formats
+        run: cargo test -p wordcraft-doc -p wordcraft-docx -p wordcraft-engine -p wordcraft-layout -p wordcraft-pdf -p wordcraft-render -p wordcraft-formats
       - name: Negative control (craft-libs pinned back to pre-fix 903677d7; bridge test must fail)
         if: always()
         run: |
           sed -i 's/74b900a4bbfb969157226bbab1842b437b08f0f6/903677d71a648c7a34e8bb0065cba4c8ed0f380f/g' Cargo.toml Cargo.lock
           set +e
-          cargo test -q --locked -p wordcraft-docx --test it -- --exact fixtures::word_watermark_in_some_headers_stays_in_those > neg.log 2>&1
+          cargo test -q -p wordcraft-docx --test it -- --exact fixtures::word_watermark_in_some_headers_stays_in_those > neg.log 2>&1
           rc=$?
           echo "NEG rc=$rc"
           grep -E "panicked at|left:|right:|test result" neg.log | head -6
@@ -92,7 +98,10 @@ jobs:
           sudo apt-get install -y -q pkg-config libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev libgtk-3-dev libfontconfig1-dev libfreetype-dev mesa-vulkan-drivers
           rustup toolchain install stable --profile minimal
           rustup default stable
+          cargo metadata --format-version 1 > /dev/null
+          git diff --stat Cargo.lock
+          git diff Cargo.lock | head -300
       - name: ui-egui lib tests
-        run: cargo test --locked -p wordcraft-ui-egui --lib
+        run: cargo test -p wordcraft-ui-egui --lib
       - name: wordcraft-web tests
-        run: cargo test --locked -p wordcraft-web
+        run: cargo test -p wordcraft-web

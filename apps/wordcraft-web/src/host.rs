@@ -239,4 +239,9 @@ impl Files for HostedFiles {
     fn browser_saves(&self) -> bool {
         true
     }
+
+    /// The host page stores saves and manages AutoSave.
+    fn saves_to_page(&self) -> bool {
+        true
+    }
 }

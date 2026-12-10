@@ -322,6 +322,7 @@ impl Exporter<'_> {
         }
         if let Some(wm) = self.doc.settings.watermark.clone()
             && !wm.text.trim().is_empty()
+            && wm.on_page(page.header_story, page.footer_story)
         {
             let area = page.body;
             self.tagged(s, Role::Artifact(ArtifactType::Watermark), None, |me, s| me.watermark(s, &wm, w, h, area));

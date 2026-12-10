@@ -51,12 +51,13 @@ pub(crate) fn show(ui: &mut Ui, _cx: &mut BodyCx<'_>, app: &mut WordApp) {
     // The bar runs the leading closure and then the trailing one, never one inside the other
     // (`TitleBar::show_titled`), so each borrow below succeeds.
     let app = RefCell::new(app);
-    let (lead, trail) = (std::cell::Cell::new(None), std::cell::Cell::new(None));
+    let (lead, trail, bar) = (std::cell::Cell::new(None), std::cell::Cell::new(None), std::cell::Cell::new(None));
     // The bar always names the document, under the OS's own title bar too (prod `chrome.rs:425-471`).
     let out = TitleBar::new().title_when_native().show_titled(
         ui,
         title,
-        |ui, _| {
+        |ui, cx| {
+            bar.set(Some(cx.rect));
             if let Ok(mut a) = app.try_borrow_mut() {
                 lead.set(leading(&mut a, ui));
             }
@@ -67,13 +68,21 @@ pub(crate) fn show(ui: &mut Ui, _cx: &mut BodyCx<'_>, app: &mut WordApp) {
             }
         },
     );
-    if let (Some(l), Some(t), Ok(mut a)) = (lead.get(), trail.get(), app.try_borrow_mut()) {
+    if let (Some(t), Ok(mut a)) = (trail.get(), app.try_borrow_mut()) {
         // The end region sits at the bar's end edge whatever its width, so its outer edge less the leading controls'
-        // is the room it has, less a gap on either side of the title's place between them.
-        let span = if super::interface_direction().is_rtl() { l.min.x - t.min.x } else { t.max.x - l.max.x };
-        let room = span - TITLE_FIT_GAP;
-        if a.chrome.title_fit.note(step, t.width(), room) {
-            ui.ctx().request_repaint();
+        // (or the bar's own start edge when nothing leads) is the room it has, less a gap on either side of the
+        // title's place between them.
+        let rtl = super::interface_direction().is_rtl();
+        let span = match (lead.get(), bar.get()) {
+            (Some(l), _) => Some(if rtl { l.min.x - t.min.x } else { t.max.x - l.max.x }),
+            (None, Some(b)) => Some(if rtl { b.max.x - t.min.x } else { t.max.x - b.min.x }),
+            (None, None) => None,
+        };
+        if let Some(span) = span {
+            let room = span - TITLE_FIT_GAP;
+            if a.chrome.title_fit.note(step, t.width(), room) {
+                ui.ctx().request_repaint();
+            }
         }
     }
     if out.title_activated
@@ -95,10 +104,12 @@ const TITLE_FIT_GAP: f32 = 16.0;
 
 /// AutoSave and the Quick Access Toolbar, at the start of the bar; returns the rect they took.
 fn leading(app: &mut WordApp, ui: &mut Ui) -> Option<egui::Rect> {
-    let switch = autosave(app, ui);
+    // When a host page stores saves (e.g. GeoSuite), the host owns AutoSave; omit WordCraft's
+    // own switch so users do not see a second AutoSave toggle that cannot turn on.
+    let switch = (!app.saves_to_page()).then(|| autosave(app, ui));
     // Hidden (#1945): neither the buttons nor the … menu; the title centres as before.
     let toolbar = if app.ui.quick_access_toolbar { quick_access(app, ui) } else { None };
-    super::union([Some(switch), toolbar].into_iter().flatten())
+    super::union([switch, toolbar].into_iter().flatten())
 }
 
 /// The AutoSave switch: off and with the reason as its tooltip when AutoSave can't cover the document (#196,

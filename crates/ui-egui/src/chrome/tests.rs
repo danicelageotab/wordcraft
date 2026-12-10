@@ -161,6 +161,41 @@ fn clicking_autosave_on_a_document_opened_from_bytes_asks_for_save_as() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// GEOAPP-2131: when a hosting page stores saves (e.g. GeoSuite), WordCraft hides its own
+/// title-bar AutoSave switch so users do not hit a second toggle that cannot turn on; standalone
+/// browser builds keep the switch, and narrow hosted windows with QAT hidden still fit cleanly.
+#[test]
+fn hosted_mode_hides_the_title_bar_autosave_switch() {
+    // Standalone browser keeps the title-bar switch (disabled/blocked with browser reason).
+    let standalone_files = std::sync::Arc::new(craft::host::ScriptedFiles::new().in_browser());
+    let standalone = WordApp::new(wordcraft_engine::Session::new(wordcraft_doc::Document::new()), crate::Services::default())
+        .with_host(std::sync::Arc::new(craft::host::Host::builder(crate::APP).files(standalone_files).build()));
+    let h_standalone = harness(standalone);
+    assert!(h_standalone.query_by_label("AutoSave").is_some(), "standalone browser keeps its AutoSave switch");
+
+    // Hosted mode omits the switch while keeping QAT and the document title.
+    let hosted_files = std::sync::Arc::new(craft::host::ScriptedFiles::new().in_browser().hosted());
+    let mut hosted = WordApp::new(wordcraft_engine::Session::new(wordcraft_doc::Document::new()), crate::Services::default())
+        .with_host(std::sync::Arc::new(craft::host::Host::builder(crate::APP).files(hosted_files.clone()).build()));
+    hosted.ui.show_discord = true;
+    let mut h_hosted =
+        crate::test_harness::builder().with_size(egui::vec2(crate::window_geometry::MIN_SIZE.x, 700.0)).build_ui_state(app_frame, hosted);
+    crate::test_harness::frames(&mut h_hosted, 6);
+    assert!(h_hosted.query_by_label("AutoSave").is_none(), "hosted mode omits WordCraft's AutoSave switch");
+    assert!(h_hosted.query_by_label("Customize Quick Access Toolbar").is_some(), "QAT stays visible");
+
+    // Hiding QAT in hosted mode leaves no leading controls; trailing controls still fit in a narrow window.
+    h_hosted.state_mut().run("ui.quickAccessToolbar", json!({"value": false})).unwrap();
+    crate::test_harness::frames(&mut h_hosted, 6);
+    let right = h_hosted.ctx.content_rect().max.x;
+    let bar = h_hosted.get_by_role_and_label(egui::accesskit::Role::Group, "Document1 \u{2014} Not saved").rect();
+    let nodes = controls_on_row_of(&h_hosted, bar);
+    assert!(nodes.iter().any(|(l, _)| l == "Search commands and help"), "{nodes:?}");
+    for (label, rect) in &nodes {
+        assert!(rect.max.x <= right + 0.5, "hosted narrow bar without QAT: {label} runs off the window");
+    }
+}
+
 /// #701: the arrow beside Undo lists the session's undo steps, newest first; clicking the third
 /// row undoes three steps at once.
 #[test]

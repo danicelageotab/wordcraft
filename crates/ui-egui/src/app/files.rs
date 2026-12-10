@@ -761,6 +761,9 @@ impl WordApp {
     /// must keep everything, and AutoSave never writes in the browser
     /// (a page can't write to the user's files; saving there is a download, #176).
     pub fn autosave_block(&self) -> Option<AutoSaveBlock> {
+        if self.saves_to_page() {
+            return Some(AutoSaveBlock::Hosted);
+        }
         if self.browser_saves() {
             return Some(AutoSaveBlock::Browser);
         }

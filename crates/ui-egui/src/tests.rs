@@ -3317,6 +3317,24 @@ fn autosave_is_unavailable_in_the_browser() {
     assert!(err.contains("browser"), "{err}");
 }
 
+/// GEOAPP-2131: when a hosting page stores saves (`Files::saves_to_page`), AutoSave is owned by
+/// the host application rather than WordCraft's browser-download fallback.
+#[test]
+fn autosave_is_managed_by_host_when_saving_to_page() {
+    let mut a = app_with_files(Arc::new(ScriptedFiles::new().in_browser().hosted()));
+    a.run("text.insert", json!({"text": "Hello"})).unwrap();
+    a.run("file.save", json!({"path": "draft.docx"})).unwrap();
+    assert!(a.saves_to_page());
+    assert_eq!(a.autosave_block(), Some(AutoSaveBlock::Hosted));
+    assert_eq!(a.autosave_switch_block(), Some(AutoSaveBlock::Hosted));
+    assert!(!AutoSaveBlock::Hosted.save_as_helps());
+    assert!(!a.autosaves());
+    let err = a.run("file.autosave", json!({"value": true})).unwrap_err();
+    assert!(err.contains("host"), "{err}");
+    assert!(!err.contains("downloads a copy"), "{err}");
+    assert_eq!(a.run("file.autosave", json!({"value": false})).unwrap(), json!({"value": false}));
+}
+
 /// #3307: an opened file isn't rewritten until the user says so, but the switch says so
 /// without Save As: turning it on lets AutoSave write the file.
 #[test]

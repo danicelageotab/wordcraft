@@ -220,6 +220,27 @@ fn recent_list_edits_are_final_and_persist() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Host-keyed Recent display names merge entry by entry between instances: one taking its last
+/// named entry off the list keeps the names another instance added meanwhile.
+#[test]
+fn recent_names_merge_entry_by_entry_between_instances() {
+    let dir = store_dir("recent-names");
+    let mut a = app().with_settings(open(&dir));
+    a.ui.recent = vec!["drive:a".into()];
+    a.ui.recent_names.insert("drive:a".into(), "Same name.docx".into());
+    assert!(matches!(a.flush_prefs(), Some(Ok(()))));
+    let mut b = app().with_settings(open(&dir));
+    b.ui.recent.insert(0, "drive:b".into());
+    b.ui.recent_names.insert("drive:b".into(), "Same name.docx".into());
+    assert!(matches!(b.flush_prefs(), Some(Ok(()))));
+    a.run("ui.recentRemove", json!({"path": "drive:a"})).unwrap();
+    let c = app().with_settings(open(&dir));
+    assert_eq!(c.ui.recent, ["drive:b".to_string()]);
+    assert_eq!(c.ui.recent_names.get("drive:b").map(String::as_str), Some("Same name.docx"), "the other instance's name survives");
+    assert!(!c.ui.recent_names.contains_key("drive:a"), "the removed entry's name is gone");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// #8189: recent paths inside the user's home directory are stored as `~/...` and resolved on load.
 #[test]
 fn recent_paths_inside_home_contract_and_expand() {

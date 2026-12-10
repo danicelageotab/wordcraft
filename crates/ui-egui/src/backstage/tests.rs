@@ -1053,6 +1053,8 @@ struct WebRecentFixture {
     stored: std::rc::Rc<std::cell::RefCell<std::collections::HashMap<String, Vec<u8>>>>,
     events: std::rc::Rc<std::cell::RefCell<Vec<crate::RecentOpenEvent>>>,
     open_requests: std::rc::Rc<std::cell::RefCell<Vec<(u64, String)>>>,
+    host_opens: std::rc::Rc<std::cell::RefCell<Vec<crate::HostOpen>>>,
+    live_recent_keys: std::rc::Rc<std::cell::RefCell<Option<std::collections::HashSet<String>>>>,
 }
 
 impl WebRecentFixture {
@@ -1061,6 +1063,8 @@ impl WebRecentFixture {
             stored: std::rc::Rc::new(std::cell::RefCell::new(std::collections::HashMap::new())),
             events: std::rc::Rc::new(std::cell::RefCell::new(Vec::new())),
             open_requests: std::rc::Rc::new(std::cell::RefCell::new(Vec::new())),
+            host_opens: std::rc::Rc::new(std::cell::RefCell::new(Vec::new())),
+            live_recent_keys: std::rc::Rc::new(std::cell::RefCell::new(None)),
         }
     }
 
@@ -1075,6 +1079,8 @@ impl WebRecentFixture {
         let open_events = self.events.clone();
         let open_reqs = self.open_requests.clone();
         let take_events = self.events.clone();
+        let take_host_opens = self.host_opens.clone();
+        let live_keys = self.live_recent_keys.clone();
         Services {
             store_recent: Some(Box::new(move |path, bytes| {
                 store_map.borrow_mut().insert(path.to_string(), bytes.to_vec());
@@ -1104,6 +1110,8 @@ impl WebRecentFixture {
                 }
             })),
             take_recent_events: Some(Box::new(move || std::mem::take(&mut *take_events.borrow_mut()))),
+            reload_recent_keys: Some(Box::new(move || live_keys.borrow().clone().unwrap_or_default())),
+            take_host_opens: Some(Box::new(move || std::mem::take(&mut *take_host_opens.borrow_mut()))),
             ..Services::default()
         }
     }
@@ -1413,4 +1421,234 @@ fn web_recent_rename_moves_cached_bytes_and_reopens() {
     assert_eq!(h.state().session.doc.plain_text(wordcraft_doc::StoryRef::Body), "Renamed document body");
     assert_eq!(h.state().session.path.as_deref(), Some(final_path.as_path()));
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn web_recent_same_name_host_files_keep_distinct_entries_and_reopen_after_reload() {
+    let fixture = WebRecentFixture::new();
+    let alpha = docx_bytes("Alpha body from synthetic-1");
+    let beta = docx_bytes("Beta body from synthetic-2");
+
+    // Tab 1 opens Drive file synthetic-1 (`Same name.docx`) via `<app>:open`.
+    let files1 = Arc::new(ScriptedFiles::new().in_browser());
+    let mut h1 = harness(fixture.app(&files1, true), egui::vec2(1440.0, 900.0));
+    fixture.host_opens.borrow_mut().push(crate::HostOpen {
+        name: "Same name.docx".into(),
+        source_id: Some("drive:synthetic-1".into()),
+        bytes: Arc::from(alpha.as_slice()),
+    });
+    h1.run_steps(3);
+    assert_eq!(h1.state().session.doc.plain_text(wordcraft_doc::StoryRef::Body), "Alpha body from synthetic-1");
+    assert_eq!(h1.state().session.path.as_deref(), Some(std::path::Path::new("Same name.docx")));
+
+    // Open second Drive file synthetic-2 with the exact same display filename.
+    fixture.host_opens.borrow_mut().push(crate::HostOpen {
+        name: "Same name.docx".into(),
+        source_id: Some("drive:synthetic-2".into()),
+        bytes: Arc::from(beta.as_slice()),
+    });
+    h1.run_steps(3);
+    assert_eq!(h1.state().session.doc.plain_text(wordcraft_doc::StoryRef::Body), "Beta body from synthetic-2");
+    assert_eq!(h1.state().session.path.as_deref(), Some(std::path::Path::new("Same name.docx")));
+
+    // Both files must be stored separately under their Drive IDs with distinct bytes.
+    {
+        let stored = fixture.stored.borrow();
+        assert_eq!(stored.get("drive:synthetic-1").map(Vec::as_slice), Some(alpha.as_slice()));
+        assert_eq!(stored.get("drive:synthetic-2").map(Vec::as_slice), Some(beta.as_slice()));
+        assert!(!stored.contains_key("Same name.docx"), "display filename must not overwrite Drive ID keys");
+    }
+    let saved_prefs_json = serde_json::to_string(&h1.state().prefs()).expect("serialize prefs");
+    let reloaded_prefs: crate::prefs::Prefs = serde_json::from_str(&saved_prefs_json).expect("deserialize prefs");
+    assert_eq!(reloaded_prefs.recent, vec!["drive:synthetic-2".to_string(), "drive:synthetic-1".to_string()]);
+    assert_eq!(reloaded_prefs.recent_names.get("drive:synthetic-1").map(String::as_str), Some("Same name.docx"));
+    assert_eq!(reloaded_prefs.recent_names.get("drive:synthetic-2").map(String::as_str), Some("Same name.docx"));
+    drop(h1);
+
+    // Simulate full page reload into a fresh session with persisted prefs and shared IndexedDB.
+    let files2 =
+        Arc::new(ScriptedFiles::answering([Picked::Saved { path: std::path::PathBuf::from("Same name.docx"), file_type: None }]).in_browser());
+    let mut a2 = fixture.app(&files2, true);
+    a2.apply_prefs(reloaded_prefs);
+    let mut h2 = file_page(a2, "home");
+
+    // Backstage renders both distinct entries using their display filename, never raw Drive IDs.
+    let rows: Vec<_> = h2.query_all_by_label_contains("Same name.docx").collect();
+    assert_eq!(rows.len(), 2, "two distinct same-name Recent rows must render");
+    assert!(h2.query_by_label("drive:synthetic-1").is_none(), "raw Drive ID must not replace display filename");
+
+    // Click row 0 (most recent: drive:synthetic-2) -> reopens Beta bytes.
+    rows[0].click();
+    h2.run_steps(4);
+    assert!(!h2.state().ui.backstage, "first same-name Recent row reopens cleanly");
+    assert!(h2.state().backstage_state.open_error.is_none());
+    assert_eq!(h2.state().session.doc.plain_text(wordcraft_doc::StoryRef::Body), "Beta body from synthetic-2");
+    assert_eq!(h2.state().session.path.as_deref(), Some(std::path::Path::new("Same name.docx")));
+
+    // Open Backstage File › Open and click row 1 (drive:synthetic-1) -> reopens Alpha bytes
+    // beside Beta rather than falsely matching the already-open same-name document.
+    h2.state_mut().run("ui.backstage", json!({"value": true, "page": "open"})).unwrap();
+    h2.run_steps(4);
+    let open_rows: Vec<_> = h2.query_all_by_label_contains("Same name.docx").collect();
+    assert_eq!(open_rows.len(), 2);
+    open_rows[1].click();
+    h2.run_steps(4);
+    assert!(!h2.state().ui.backstage, "second same-name Recent row reopens cleanly");
+    assert!(h2.state().backstage_state.open_error.is_none());
+    assert_eq!(h2.state().session.doc.plain_text(wordcraft_doc::StoryRef::Body), "Alpha body from synthetic-1");
+    assert_eq!(h2.state().session.path.as_deref(), Some(std::path::Path::new("Same name.docx")));
+    assert_eq!(h2.state().session.documents().len(), 2, "both same-name documents are open simultaneously");
+
+    // Saving a Recent-reopened copy sends saveAs: true and never overwrites the Drive ID cache.
+    h2.state_mut().run("text.insert", json!({"text": " [copy edit]"})).unwrap();
+    h2.state_mut().run("file.save", json!({})).unwrap();
+    h2.run_steps(3);
+    let recorded = files2.requests();
+    assert_eq!(recorded.len(), 1);
+    assert!(recorded[0].save_as, "Recent-reopened Drive document must save with saveAs: true");
+    assert_eq!(fixture.stored.borrow().get("drive:synthetic-1").map(Vec::as_slice), Some(alpha.as_slice()));
+    assert_eq!(fixture.stored.borrow().get("drive:synthetic-2").map(Vec::as_slice), Some(beta.as_slice()));
+}
+
+#[test]
+fn web_recent_same_name_host_save_encrypt_and_remove_stay_isolated() {
+    let fixture = WebRecentFixture::new();
+    let files =
+        Arc::new(ScriptedFiles::answering([Picked::Saved { path: std::path::PathBuf::from("Same name.docx"), file_type: None }]).in_browser());
+    let alpha = docx_bytes("Alpha v1");
+    let beta = docx_bytes("Beta v1");
+    let mut h = harness(fixture.app(&files, true), egui::vec2(1440.0, 900.0));
+
+    fixture.host_opens.borrow_mut().push(crate::HostOpen {
+        name: "Same name.docx".into(),
+        source_id: Some("drive:synthetic-2".into()),
+        bytes: Arc::from(beta.as_slice()),
+    });
+    fixture.host_opens.borrow_mut().push(crate::HostOpen {
+        name: "Same name.docx".into(),
+        source_id: Some("drive:synthetic-1".into()),
+        bytes: Arc::from(alpha.as_slice()),
+    });
+    h.run_steps(3);
+    assert_eq!(h.state().session.doc.plain_text(wordcraft_doc::StoryRef::Body), "Alpha v1");
+
+    // In-place save on host-opened synthetic-1 updates ONLY drive:synthetic-1.
+    h.state_mut().run("text.insert", json!({"text": " updated"})).unwrap();
+    h.state_mut().run("file.save", json!({})).unwrap();
+    h.run_steps(3);
+    let recorded = files.requests();
+    assert_eq!(recorded.len(), 1);
+    assert!(!recorded[0].save_as, "host-opened Drive document saves in place with saveAs: false");
+    let updated_alpha = fixture.stored.borrow().get("drive:synthetic-1").cloned().expect("synthetic-1 updated");
+    let parsed = wordcraft_engine::io::open_bytes("Same name.docx", &updated_alpha).expect("valid docx");
+    assert!(parsed.plain_text(wordcraft_doc::StoryRef::Body).contains("updated"));
+    assert_eq!(fixture.stored.borrow().get("drive:synthetic-2").map(Vec::as_slice), Some(beta.as_slice()));
+
+    // Encrypting synthetic-1 forgets ONLY drive:synthetic-1, leaving synthetic-2 intact.
+    h.state_mut().run("file.encrypt", json!({"password": "pw"})).unwrap();
+    assert!(!fixture.stored.borrow().contains_key("drive:synthetic-1"));
+    assert_eq!(fixture.stored.borrow().get("drive:synthetic-2").map(Vec::as_slice), Some(beta.as_slice()));
+
+    // Removing drive:synthetic-1 removes only that key and reports the display filename.
+    h.state_mut().run("ui.recentRemove", json!({"path": "drive:synthetic-1"})).unwrap();
+    assert_eq!(h.state().ui.recent, vec!["drive:synthetic-2".to_string()]);
+    assert!(!h.state().ui.recent_names.contains_key("drive:synthetic-1"));
+    assert_eq!(h.state().ui.recent_names.get("drive:synthetic-2").map(String::as_str), Some("Same name.docx"));
+    let status = h.state().status_message().map(|m| m.text.as_str().to_string()).unwrap_or_default();
+    assert!(status.contains("Same name.docx"), "status reports display filename, got {status:?}");
+}
+
+#[test]
+fn web_recent_inventory_preserves_live_sibling_tab_keys() {
+    let fixture = WebRecentFixture::new();
+    let files = Arc::new(ScriptedFiles::new().in_browser());
+    let sibling_bytes = docx_bytes("From sibling tab");
+    fixture.stored.borrow_mut().insert("drive:sibling".into(), sibling_bytes.clone());
+    fixture.stored.borrow_mut().insert("drive:stale".into(), b"orphan".to_vec());
+    *fixture.live_recent_keys.borrow_mut() = Some(["drive:sibling".to_string()].into_iter().collect());
+    fixture.events.borrow_mut().push(crate::RecentOpenEvent::Inventory(vec!["drive:sibling".into(), "drive:stale".into()]));
+
+    let mut h = harness(fixture.app(&files, true), egui::vec2(1440.0, 900.0));
+    h.run_steps(3);
+
+    assert_eq!(fixture.stored.borrow().get("drive:sibling").map(Vec::as_slice), Some(sibling_bytes.as_slice()));
+    assert!(!fixture.stored.borrow().contains_key("drive:stale"), "genuinely orphaned key is pruned");
+}
+
+#[test]
+fn web_recent_host_entry_put_back_after_clear_or_remove_keeps_display_name() {
+    let fixture = WebRecentFixture::new();
+    let files = Arc::new(ScriptedFiles::new().in_browser());
+    let mut h = harness(fixture.app(&files, true), egui::vec2(1440.0, 900.0));
+    fixture.host_opens.borrow_mut().push(crate::HostOpen {
+        name: "Same name.docx".into(),
+        source_id: Some("drive:synthetic-1".into()),
+        bytes: Arc::from(docx_bytes("Alpha").as_slice()),
+    });
+    h.run_steps(3);
+    assert_eq!(h.state().ui.recent, vec!["drive:synthetic-1".to_string()]);
+
+    // Clear and Remove drop the entry with its name; the next command puts the open document back,
+    // and the row it gets is named and reopens by the file name, not the raw Drive ID.
+    for (command, params) in [("ui.recentClear", json!({})), ("ui.recentRemove", json!({"path": "drive:synthetic-1"}))] {
+        h.state_mut().run(command, params).unwrap();
+        assert!(h.state().ui.recent.is_empty(), "{command} takes the entry off");
+        assert!(h.state().ui.recent_names.is_empty(), "{command} forgets its name");
+        h.state_mut().run("text.insert", json!({"text": " edit"})).unwrap();
+        assert_eq!(h.state().ui.recent, vec!["drive:synthetic-1".to_string()], "after {command}");
+        assert_eq!(h.state().recent_row_name("drive:synthetic-1"), "Same name.docx", "after {command}");
+        assert_eq!(h.state().recent_open_path("drive:synthetic-1"), "Same name.docx", "after {command}");
+    }
+}
+
+#[test]
+fn web_recent_compare_result_in_place_is_not_the_host_entry() {
+    let fixture = WebRecentFixture::new();
+    let files = Arc::new(ScriptedFiles::new().in_browser());
+    let alpha = docx_bytes("Alpha");
+    let mut h = harness(fixture.app(&files, true), egui::vec2(1440.0, 900.0));
+    fixture.host_opens.borrow_mut().push(crate::HostOpen {
+        name: "Same name.docx".into(),
+        source_id: Some("drive:synthetic-1".into()),
+        bytes: Arc::from(alpha.as_slice()),
+    });
+    h.run_steps(3);
+    assert!(h.state().find_open_recent("drive:synthetic-1").is_some());
+
+    // Compare leaves an untitled result in place of the Drive document: it is no longer that file.
+    h.state_mut().run("review.compare", json!({"text": "Beta", "showIn": "new"})).unwrap();
+    assert!(h.state().session.path.is_none(), "the result is untitled");
+    assert!(h.state().find_open_recent("drive:synthetic-1").is_none(), "the Recent entry does not switch to the untitled result");
+    assert_eq!(h.state().current_recent_key(), None);
+
+    // A password set on the result keeps the Drive file's cached bytes.
+    h.state_mut().run("file.encrypt", json!({"password": "pw"})).unwrap();
+    assert_eq!(fixture.stored.borrow().get("drive:synthetic-1").map(Vec::as_slice), Some(alpha.as_slice()));
+}
+
+#[test]
+fn web_recent_downloaded_save_of_reopened_host_entry_rebinds_to_its_file() {
+    let fixture = WebRecentFixture::new();
+    let files = Arc::new(ScriptedFiles::answering([Picked::Downloaded("Same name.docx".into())]).in_browser());
+    let alpha = docx_bytes("Alpha");
+    fixture.stored.borrow_mut().insert("drive:synthetic-1".into(), alpha.clone());
+    let mut a = fixture.app(&files, true);
+    a.ui.recent = vec!["drive:synthetic-1".into()];
+    a.ui.recent_names.insert("drive:synthetic-1".into(), "Same name.docx".into());
+
+    // A standalone page reopens the Drive entry from Recent; its first Save is a Save As download.
+    let mut h = file_page(a, "open");
+    recent_row(&h, "Same name.docx").expect("recent row shown").click();
+    h.run_steps(4);
+    assert_eq!(h.state().session.doc.plain_text(wordcraft_doc::StoryRef::Body), "Alpha");
+    h.state_mut().run("text.insert", json!({"text": " edited"})).unwrap();
+    h.state_mut().run("file.save", json!({})).unwrap();
+    h.run_steps(2);
+    assert!(files.requests()[0].save_as, "first save of a Recent-reopened document is a Save As");
+    assert!(fixture.stored.borrow().contains_key("Same name.docx"), "the download is cached under its file name");
+
+    // The document is that file now: a password forgets its plaintext there, not the Drive entry's.
+    h.state_mut().run("file.encrypt", json!({"password": "pw"})).unwrap();
+    assert!(!fixture.stored.borrow().contains_key("Same name.docx"), "no plaintext copy stays cached");
+    assert_eq!(fixture.stored.borrow().get("drive:synthetic-1").map(Vec::as_slice), Some(alpha.as_slice()));
 }

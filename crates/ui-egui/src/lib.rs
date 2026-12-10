@@ -115,7 +115,7 @@ mod state;
 pub(crate) use app::works_without_document;
 // PLAN: assumed shell-w13 leaves `HostSaveFn` and `Inbox` out of `services` (sh.A14 removes `host_save` and `inbox`).
 pub use app::fonts::ui_fonts;
-pub use services::{MAX_RECENT_DOCUMENT_BYTES, MAX_RECENT_TOTAL_BYTES, RecentOpenEvent, Services};
+pub use services::{HostOpen, MAX_RECENT_DOCUMENT_BYTES, MAX_RECENT_TOTAL_BYTES, RecentOpenEvent, Services};
 pub use state::{AutoSaveBlock, keeps_everything};
 
 /// A status-bar message and when it stops showing.
@@ -146,6 +146,10 @@ struct SaveInFlight {
     document: u64,
     /// Whether it marked the document saved (a Save in a format that keeps everything).
     marked_saved: bool,
+    /// Whether the save request asked the host for Save As (a new target, not overwriting the opened source).
+    save_as: bool,
+    /// External recent storage key (e.g. Drive file ID) when saving in place to the opened source.
+    recent_key: Option<String>,
     /// The session revision when the save started: a later edit isn't in that save.
     rev: u64,
     /// Puts back what a Save stamped (zoom, author, dates, revision) and the dirty flag, when the
@@ -575,6 +579,8 @@ pub struct WordApp {
     recent_reopened_pending: std::collections::HashSet<String>,
     /// Web: recent paths stored during this session (protected from start-up inventory pruning).
     stored_web_recent: std::collections::HashSet<String>,
+    /// Web: open documents keyed in Recent by a host-provided source ID rather than their filename.
+    doc_recent_keys: std::collections::HashMap<u64, String>,
     /// The Save Changes prompt this window is running and the command it holds back.
     pub(crate) closing: Option<app::Closing>,
     /// The file dialog the host is showing, and what its answer is for ([`file_dialogs`]).

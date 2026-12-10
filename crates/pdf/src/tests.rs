@@ -3154,6 +3154,24 @@ fn a_watermark_fills_its_box() {
     assert!(wm.iter().all(|f| f.1 > f.2 * 1.01 && (f.1 - wm[0].1).abs() < 1e-6), "{wm:?}");
 }
 
+/// GEOAPP-2199: a watermark a file had in only some headers is exported on the pages showing one
+/// of them, not on the others (here the first page, with a header of its own).
+#[test]
+fn a_watermark_in_some_headers_is_on_their_pages_only() {
+    let mut d = Document::new();
+    let mut two = Paragraph::with_text("Two", CharProps::default());
+    two.props.page_break_before = Some(true);
+    d.body = vec![para_block(Paragraph::with_text("One", CharProps::default())), para_block(two)];
+    let head = |text: &str| vec![para_block(Paragraph::with_text(text, CharProps::default()))];
+    let first = d.add_part(wordcraft_doc::PartKind::Header, head("First"));
+    let rest = d.add_part(wordcraft_doc::PartKind::Header, head("Rest"));
+    (d.last_section.headers.first, d.last_section.headers.default, d.last_section.title_page) = (Some(first), Some(rest), true);
+    d.settings.watermark = Some(Watermark { text: "SECRET".into(), only_in: Some([rest].into()), ..Default::default() });
+    let text = extract_text(&export(&d, &PdfOptions::default()).unwrap());
+    assert_eq!(text.len(), 2);
+    assert!(!squash(&text[0]).contains("SECRET") && squash(&text[1]).contains("SECRET"), "{text:?}");
+}
+
 /// Each glyph drawn as text: its origin and its horizontal and vertical scale, in page space.
 fn glyph_frames(bytes: &[u8]) -> Vec<(f64, f64, f64)> {
     use hayro_interpret::font::Glyph;

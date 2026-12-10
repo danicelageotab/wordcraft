@@ -246,8 +246,8 @@ pub fn layout_metafile_text(
 }
 
 /// The characters of the watermark that draw as an empty box (glyph id 0), counted as
-/// [`DocLayout::missing_glyphs`] counts them; sorted by code point. The watermark is on every
-/// page, so it counts once.
+/// [`DocLayout::missing_glyphs`] counts them; sorted by code point. However many pages show the
+/// watermark, it counts once.
 pub fn missing_watermark_glyphs(wm: &wordcraft_doc::Watermark, max_chars: usize) -> MissingGlyphs {
     let mut found = Found::default();
     if let Some((face, text, shaped)) = watermark_run(wm, max_chars) {

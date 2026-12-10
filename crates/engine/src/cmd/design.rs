@@ -276,7 +276,8 @@ fn watermark(s: &mut Session, v: &Value) -> CmdResult {
     if let Some(c) = p::str(v, "color").and_then(Rgb::parse) {
         wm.color = c;
     }
-    s.doc.settings.watermark = Some(Watermark { ..wm });
+    // As in Word, the watermark set here is on every page, one a file had in only some headers too.
+    s.doc.settings.watermark = Some(Watermark { only_in: None, ..wm });
     sel_result(s)
 }
 

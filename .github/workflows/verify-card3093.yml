@@ -1,0 +1,59 @@
+# Throwaway verification of the GEOAPP-2213 WordCraft fix (Asks #3093); lives only on this WIP branch.
+name: verify-card3093
+on:
+  push:
+    branches: ['wip/card3093-verify']
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    env:
+      CARGO_TERM_COLOR: never
+      HEAD_SHA: 600758f0ee1bf4804dd492927f18864350ec1ab3
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: The tree is the PR head plus only this workflow file
+        run: test "$(git diff --name-only "$HEAD_SHA" HEAD)" = ".github/workflows/verify-card3093.yml"
+      - name: System packages
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q pkg-config libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev libgtk-3-dev libfontconfig1-dev libfreetype-dev mesa-vulkan-drivers
+      - name: Toolchain
+        run: |
+          rustup toolchain install 1.99.1 --profile minimal -c clippy,rustfmt -t wasm32-unknown-unknown
+          rustup default 1.99.1
+          cargo --version
+      - name: fmt
+        run: cargo fmt --check
+      - name: layers
+        run: cargo xtask layers
+      - name: clippy native ui-egui
+        run: cargo clippy -p wordcraft-ui-egui --all-targets --no-deps -- -D warnings
+      - name: clippy wasm wordcraft-web
+        run: cargo clippy -p wordcraft-web --target wasm32-unknown-unknown --bins --no-deps -- -D warnings
+      - name: ui-egui lib tests
+        run: cargo test -p wordcraft-ui-egui --lib
+      - name: wordcraft-web tests
+        run: cargo test -p wordcraft-web
+      - name: Negative control (page answers ignored, new tests kept)
+        if: always()
+        run: |
+          sed -i 's|^        for answer in answers {$|        for answer in answers.into_iter().filter(\|_\| false) {|' crates/ui-egui/src/app/files.rs
+          test "$(git diff --numstat crates/ui-egui/src/app/files.rs | cut -f1)" = 1
+          set +eo pipefail
+          fail=0
+          for t in \
+            backstage::tests::web_recent_new_documents_the_page_names_keep_their_own_entries_after_reload \
+            backstage::tests::web_recent_new_document_saved_before_the_page_names_its_file_keeps_its_own_bytes; do
+            cargo test -q -p wordcraft-ui-egui --lib -- --exact "$t" > neg.log 2>&1
+            rc=$?
+            echo "NEG $t rc=$rc"
+            grep -E "panicked at|left:|right:" neg.log | head -4
+            if [ "$rc" -eq 0 ]; then fail=1; fi
+          done
+          git checkout HEAD -- crates
+          exit "$fail"

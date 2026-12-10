@@ -115,7 +115,7 @@ mod state;
 pub(crate) use app::works_without_document;
 // PLAN: assumed shell-w13 leaves `HostSaveFn` and `Inbox` out of `services` (sh.A14 removes `host_save` and `inbox`).
 pub use app::fonts::ui_fonts;
-pub use services::{MAX_RECENT_DOCUMENT_BYTES, MAX_RECENT_TOTAL_BYTES, RecentOpenEvent, Services};
+pub use services::{HostOpen, HostSaved, MAX_RECENT_DOCUMENT_BYTES, MAX_RECENT_TOTAL_BYTES, RecentOpenEvent, Services};
 pub use state::{AutoSaveBlock, keeps_everything};
 
 /// A status-bar message and when it stops showing.
@@ -146,6 +146,10 @@ struct SaveInFlight {
     document: u64,
     /// Whether it marked the document saved (a Save in a format that keeps everything).
     marked_saved: bool,
+    /// Whether the save request asked the host for Save As (a new target, not overwriting the opened source).
+    save_as: bool,
+    /// External recent storage key (e.g. Drive file ID) when saving in place to the opened source.
+    recent_key: Option<String>,
     /// The session revision when the save started: a later edit isn't in that save.
     rev: u64,
     /// Puts back what a Save stamped (zoom, author, dates, revision) and the dirty flag, when the
@@ -153,6 +157,16 @@ struct SaveInFlight {
     undo_stamp: Option<Box<dyn FnOnce(&mut wordcraft_engine::Session)>>,
     /// Saved document bytes to persist in browser recent storage once the save succeeds.
     recent_bytes: RecentSaveBytes,
+}
+
+/// Web: a hosted Save As waiting for the page to say which file it became ([`HostSaved`]).
+struct HostFileWait {
+    /// The save's ticket, the id the page answers with.
+    ticket: u64,
+    /// The file name the save settled under, the document's own name for that file.
+    path: String,
+    /// The newest bytes saved under `path` while waiting, for the Recent entry the answer names.
+    bytes: RecentSaveBytes,
 }
 
 /// File › Options › Advanced › Linux display server (#2184, `ui.displayServer`): how the desktop
@@ -575,6 +589,13 @@ pub struct WordApp {
     recent_reopened_pending: std::collections::HashSet<String>,
     /// Web: recent paths stored during this session (protected from start-up inventory pruning).
     stored_web_recent: std::collections::HashSet<String>,
+    /// Web: open documents keyed in Recent by a host-provided source ID rather than their filename.
+    doc_recent_keys: std::collections::HashMap<u64, String>,
+    /// Web: hosted Save As saves the page has not yet said the file of, by document ([`HostSaved`]).
+    host_file_waits: std::collections::HashMap<u64, HostFileWait>,
+    /// Web: the page's name for an open document's file where it differs from the document's own
+    /// (an untitled `Document1.docx` the page stored as `Alpha.docx`): the name Recent shows.
+    host_file_names: std::collections::HashMap<u64, String>,
     /// The Save Changes prompt this window is running and the command it holds back.
     pub(crate) closing: Option<app::Closing>,
     /// The file dialog the host is showing, and what its answer is for ([`file_dialogs`]).

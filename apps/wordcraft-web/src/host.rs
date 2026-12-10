@@ -9,10 +9,11 @@
 //!   parent, or a parent on another origin, there is no bridge: the normal app with downloads.
 //! - `wordcraft:ready` once the app is running and listening; send a file now. WordCraft reads
 //!   bytes, so it says `file: false` and a host sends `bytes`.
-//! - `wordcraft:open` (from the host): `{ name, bytes }`. It opens like a document picked with
-//!   File › Open or dropped on the window; a file over [`MAX_OPEN_BYTES`] is refused before it is
+//! - `wordcraft:open` (from the host): `{ name, sourceId?, bytes }`. It opens like a document
+//!   picked with File › Open or dropped on the window, preserving any stable `sourceId` (e.g. a
+//!   Drive file ID) for Recent storage; a file over [`MAX_OPEN_BYTES`] is refused before it is
 //!   copied.
-//! - `wordcraft:save` (to the host): `{ name, saveAs, bytes }` for every file WordCraft would
+//! - `wordcraft:save` (to the host): `{ name, saveAs, bytes, id? }` for every file WordCraft would
 //!   otherwise download. The host stores it and reports failures itself. `saveAs` says whether
 //!   the file becomes the document's file:
 //!   - Save: `false`. It writes the opened file under its own name and format, as the desktop
@@ -23,6 +24,13 @@
 //!     is now that file; the next Save sends its name with `false`.
 //!   - Save As or Export to a format that doesn't (PDF, Markdown, plain text), Export as PDF and
 //!     Export Page as PNG: `false`. They are copies; the document's file stays the same.
+//!
+//!   A `saveAs: true` save carries an `id` the host answers once it stored the file.
+//! - `wordcraft:saved` (from the host): `{ id, name?, sourceId? }`. The save with that `id` is
+//!   stored; `sourceId` and `name` say which file it is stored in when the host stored it as a
+//!   file of its own naming (a new document the page saved to Drive as `Alpha.docx`). Recent then
+//!   keeps that document under the host's file and name rather than under the document's own
+//!   untitled name, which every new document shares.
 //! - `wordcraft:dirty` whenever unsaved changes appear or go away, `wordcraft:failed` when the
 //!   app couldn't start.
 //!
@@ -39,9 +47,8 @@ use std::sync::Mutex;
 
 use craft::host::{FileError, Files, PendingPick, PickId, PickRequest, Picked, WriteIntent};
 use craft::platform::browser_files::BrowserFiles;
-use craft::platform::open::{DroppedFile, IntakeSender};
 use craft::web_host::web::{FileData, Host, Message};
-use wordcraft_ui_egui::{Services, WordApp};
+use wordcraft_ui_egui::{HostOpen, HostSaved, Services, WordApp};
 
 /// The app id in the host messages (`wordcraft:ready`).
 const APP: &str = "wordcraft";
@@ -74,10 +81,14 @@ impl Bridge {
         Some(Self { host: Rc::new(Host::connect(APP, canvas)?) })
     }
 
-    /// Report unsaved changes to the host page, hear the files it sends, and let [`HostedFiles`]
-    /// hand it the saves.
-    pub fn connect(&self, services: &mut Services, intake: IntakeSender) {
-        self.listen(intake);
+    /// Report unsaved changes to the host page, hear the files it sends and its answers to saves,
+    /// and let [`HostedFiles`] hand it the saves.
+    pub fn connect(&self, services: &mut Services, ctx: egui::Context) {
+        let opens = Rc::new(RefCell::new(Vec::new()));
+        let saves = Rc::new(RefCell::new(Vec::new()));
+        self.listen(Rc::clone(&opens), Rc::clone(&saves), ctx);
+        services.take_host_opens = Some(Box::new(move || std::mem::take(&mut *opens.borrow_mut())));
+        services.take_host_saves = Some(Box::new(move || std::mem::take(&mut *saves.borrow_mut())));
         BRIDGE.with(|b| *b.borrow_mut() = Some(self.clone()));
         // The crate does not repeat a state it already reported.
         let host = self.host.clone();
@@ -101,37 +112,49 @@ impl Bridge {
         let _ = self.host.post_failed(error, None);
     }
 
-    fn post_save(&self, path: &str, bytes: &[u8], save_as: bool) -> Result<(), String> {
+    fn post_save(&self, path: &str, bytes: &[u8], id: Option<&str>, save_as: bool) -> Result<(), String> {
         let name = Path::new(path).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| path.to_string());
-        self.host.post_save(&name, bytes, None, save_as)
+        self.host.post_save(&name, bytes, id, save_as)
     }
 
-    /// Hear `wordcraft:open` and queue the file like a dropped one.
-    fn listen(&self, intake: IntakeSender) {
-        self.host.listen(move |message| {
-            if let Message::Open { name, data } = message {
-                deliver_open(&intake, name.as_deref().unwrap_or("document"), &data);
+    /// Hear `wordcraft:open` and queue the file (with its optional `source_id`) for the next frame,
+    /// and `wordcraft:saved` answers to the saves [`HostedFiles`] posted with an id.
+    fn listen(&self, opens: Rc<RefCell<Vec<HostOpen>>>, saves: Rc<RefCell<Vec<HostSaved>>>, ctx: egui::Context) {
+        self.host.listen(move |message| match message {
+            Message::Open { name, source_id, data } => {
+                if let Some(open) = deliver_open(name.as_deref().unwrap_or("document"), source_id, &data) {
+                    opens.borrow_mut().push(open);
+                    ctx.request_repaint();
+                }
             }
+            // The id is the save's ticket, as `HostedFiles::save` posted it; any other is not ours.
+            Message::Saved { id, name, source_id } => {
+                if let Ok(ticket) = id.parse::<u64>() {
+                    saves.borrow_mut().push(HostSaved { ticket, name, source_id });
+                    ctx.request_repaint();
+                }
+            }
+            _ => {}
         });
     }
 }
 
-/// The file an open message carries, queued for the next frame like a dropped file. A host's file
-/// is untrusted input: an oversized one is refused before it is copied into the app's memory (the
-/// data's own length, not the host's claim). The crate has cleaned the name (and cut it to 255
-/// characters); a missing one comes as `None` and becomes `Document.docx`.
-fn deliver_open(intake: &IntakeSender, name: &str, data: &FileData) {
+/// The file an open message carries, queued for the next frame. A host's file is untrusted input:
+/// an oversized one is refused before it is copied into the app's memory (the data's own length,
+/// not the host's claim). The crate has cleaned the name (and cut it to 255 characters); a missing
+/// one comes as `None` and becomes `Document.docx`. `source_id`, when present, is already validated
+/// by `craft-web-host`.
+fn deliver_open(name: &str, source_id: Option<String>, data: &FileData) -> Option<HostOpen> {
     let name = if name == "document" { DEFAULT_NAME } else { name }.to_string();
     let FileData::Bytes(array) = data else {
         log::warn!("host file {name} came as a File; WordCraft reads bytes only; not opened");
-        return;
+        return None;
     };
     if data.size() > MAX_OPEN_BYTES as f64 {
         log::warn!("host file is {} bytes, over the {} MiB host open limit; not opened", data.size(), MAX_OPEN_BYTES >> 20);
-        return;
+        return None;
     }
-    let file = DroppedFile { path: None, name, bytes: Some(Arc::from(array.to_vec())) };
-    intake.dropped(vec![file]);
+    Some(HostOpen { name, source_id, bytes: Arc::from(array.to_vec()) })
 }
 
 /// The files of a hosted page: reads go to the browser's files, but a save goes to the host page,
@@ -185,8 +208,15 @@ impl Files for HostedFiles {
 
     fn save(&self, request: PickRequest, bytes: Vec<u8>) -> PickId {
         let name = request.file_name.clone().unwrap_or_else(|| DEFAULT_NAME.to_string());
+        // The inner files own the id space: a Folder pick is answered `Unavailable` at once, so it
+        // opens no picker and only yields an id, which is released and reused for this answer.
+        let id = self.inner.pick(PickRequest::folder("hosted-save"));
+        self.inner.forget(id);
+        // A save that makes the page hold the document as a new file carries the id, which the
+        // page's `saved` answer names (`HostSaved`).
+        let ticket = request.save_as.then(|| id.0.to_string());
         let sent = BRIDGE.with(|b| match b.borrow().as_ref() {
-            Some(bridge) => bridge.post_save(&name, &bytes, request.save_as),
+            Some(bridge) => bridge.post_save(&name, &bytes, ticket.as_deref(), request.save_as),
             None => Err("no host page".to_string()),
         });
         let answer = match sent {
@@ -197,10 +227,6 @@ impl Files for HostedFiles {
             Ok(()) => Picked::Downloaded(name),
             Err(error) => Picked::Failed(error),
         };
-        // The inner files own the id space: a Folder pick is answered `Unavailable` at once, so it
-        // opens no picker and only yields an id, which is released and reused for this answer.
-        let id = self.inner.pick(PickRequest::folder("hosted-save"));
-        self.inner.forget(id);
         self.answers.lock().unwrap_or_else(|e| e.into_inner()).insert(id.0, answer);
         id
     }

@@ -1,9 +1,9 @@
 use super::services::{MAX_RECENT_DOCUMENT_BYTES, RecentOpenEvent, Services};
 use super::state::{AutoSaveBlock, PromptSave, keeps_everything};
 use super::{
-    DEFAULT_TAB, MAX_DICTIONARY, MAX_RECENT, RecentSaveBytes, SaveInFlight, Session, Status, Value, WordApp, applied_font, canvas, chrome, crop,
-    dialogs, documents, file_dialogs, i18n, json, panes, printing, push_recent_font, read_aloud, recent_fonts_from, ribbon, system_clipboard,
-    table_pen, theme, updates_ui, window_ui, windows, zotero,
+    DEFAULT_TAB, HostFileWait, MAX_DICTIONARY, MAX_RECENT, RecentSaveBytes, SaveInFlight, Session, Status, Value, WordApp, applied_font, canvas,
+    chrome, crop, dialogs, documents, file_dialogs, i18n, json, panes, printing, push_recent_font, read_aloud, recent_fonts_from, ribbon,
+    system_clipboard, table_pen, theme, updates_ui, window_ui, windows, zotero,
 };
 use craft::platform::clock::monotonic_ms;
 use craft::theme::ComponentSet;
@@ -152,6 +152,9 @@ impl WordApp {
             recent_reopened: Default::default(),
             recent_reopened_pending: Default::default(),
             stored_web_recent: Default::default(),
+            doc_recent_keys: Default::default(),
+            host_file_waits: Default::default(),
+            host_file_names: Default::default(),
             fallback_chooser: false,
             font_generation: wordcraft_fonts::FontDb::global().generation(),
             #[cfg(test)]
@@ -385,6 +388,9 @@ impl WordApp {
             self.applied_editing = Some((lang, editing));
         }
         self.settle_saves();
+        // After the saves settle: the page answers a save only after it was posted, so the save
+        // it names has settled by now (a page host can answer inside the save's own pass).
+        self.poll_host_saves();
         let native = self.windows.native();
         if native {
             self.printing.poll(ctx);
@@ -395,6 +401,7 @@ impl WordApp {
         // draws, for itself.
         self.window_work(ctx);
         self.drain_inbox();
+        self.poll_host_opens();
         self.poll_recent_open();
         crate::keys::tick_paste_wait(self, ctx);
         self.paste_arrived(ctx);

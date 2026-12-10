@@ -411,10 +411,16 @@ fn open_personal(app: &mut WordApp, path: &str) -> Result<(), String> {
 /// Open a file from the Recent list. A file that can't be opened (deleted, moved, unreadable)
 /// leaves File open so the list can say why, rather than closing it on a greyed-out window.
 pub(crate) fn open_recent(app: &mut WordApp, path: &str) -> Result<(), String> {
-    if app.session.find_open(std::path::Path::new(path)).is_none() && app.request_web_recent_open(path) {
+    if let Some(doc_id) = app.find_open_recent(path) {
+        app.show_document(doc_id)?;
+        app.ui.backstage = false;
         return Ok(());
     }
-    app.open_file(path, None)?;
+    if app.request_web_recent_open(path) {
+        return Ok(());
+    }
+    let open_path = app.recent_open_path(path);
+    app.open_file(&open_path, None)?;
     app.ui.backstage = false;
     Ok(())
 }

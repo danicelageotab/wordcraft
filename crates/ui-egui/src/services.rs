@@ -19,6 +19,26 @@ pub enum RecentOpenEvent {
     Inventory(Vec<String>),
 }
 
+/// A file sent by a hosting web page (`<app>:open`), carrying an optional stable source identifier
+/// (such as a Google Drive file ID) separately from its display filename.
+#[derive(Clone, Debug)]
+pub struct HostOpen {
+    pub name: String,
+    pub source_id: Option<String>,
+    pub bytes: std::sync::Arc<[u8]>,
+}
+
+/// A hosting page's answer (`<app>:saved`) to a hosted Save As that carried an id: the save with
+/// that ticket ([`craft::host::PickId`]) is stored, and, when the page says, in which file. A page
+/// that stored an untitled document as a new file the user named there (GeoSuite's New in Drive)
+/// names it here, as `<app>:open` names a file the page sends.
+#[derive(Clone, Debug)]
+pub struct HostSaved {
+    pub ticket: u64,
+    pub name: Option<String>,
+    pub source_id: Option<String>,
+}
+
 /// Platform services injected by the host. Files, the clipboard, animations and preferences
 /// reach the app through the framework's host, not through here.
 #[derive(Default)]
@@ -48,6 +68,13 @@ pub struct Services {
     pub open_recent: Option<Box<dyn Fn(u64, &str)>>,
     /// Web: drain pending [`RecentOpenEvent`]s from browser recent-document storage.
     pub take_recent_events: Option<Box<dyn Fn() -> Vec<RecentOpenEvent>>>,
+    /// Web: read the latest persisted recent keys from storage before pruning start-up orphans so
+    /// a sibling tab's newly cached document is never treated as orphaned.
+    pub reload_recent_keys: Option<Box<dyn Fn() -> std::collections::HashSet<String>>>,
+    /// Web: drain pending host-delivered opens (`<app>:open`) carrying optional source IDs.
+    pub take_host_opens: Option<Box<dyn Fn() -> Vec<HostOpen>>>,
+    /// Web: drain the hosting page's answers to hosted Save As saves (`<app>:saved`).
+    pub take_host_saves: Option<Box<dyn Fn() -> Vec<HostSaved>>>,
     /// Web: request browser to query and load local installed fonts (`window.queryLocalFonts()`).
     pub load_system_fonts: Option<Box<dyn Fn()>>,
     /// Web: read the browser's async Clipboard API (`navigator.clipboard.read()` / `readText()`)

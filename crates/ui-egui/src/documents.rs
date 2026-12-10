@@ -92,6 +92,9 @@ impl WordApp {
             self.parked.remove(&placeholder);
         }
         self.recent_reopened.retain(|doc_id| self.session.is_open(*doc_id));
+        self.doc_recent_keys.retain(|doc_id, _| self.session.is_open(*doc_id));
+        self.host_file_waits.retain(|doc_id, _| self.session.is_open(*doc_id));
+        self.host_file_names.retain(|doc_id, _| self.session.is_open(*doc_id));
     }
 
     /// The active document is `to` and no longer `from`: `from`'s own state is put aside (or

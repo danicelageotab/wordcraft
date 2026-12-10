@@ -5,8 +5,8 @@ use craft::ui::dialog::{DialogId, DialogResult, HostedUnsavedChangesDialog, Unsa
 use craft::ui::shell::embed::CloseDecision;
 
 use super::{
-    AutoSaveBlock, MAX_RECENT, MAX_RECENT_DOCUMENT_BYTES, PromptSave, RecentOpenEvent, RecentSaveBytes, Value, WordApp, file_dialogs, i18n, json,
-    keeps_everything, panes, printing,
+    AutoSaveBlock, HostFileWait, MAX_RECENT, MAX_RECENT_DOCUMENT_BYTES, PromptSave, RecentOpenEvent, RecentSaveBytes, SaveInFlight, Value, WordApp,
+    file_dialogs, i18n, json, keeps_everything, panes, printing,
 };
 
 /// The close operation in progress: the unsaved-changes guard, the command it holds back and the
@@ -459,15 +459,12 @@ impl WordApp {
                         existing.filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy() == save.name))
                     };
                     if let Some(path) = settled_path {
-                        let path_str = path.to_string_lossy().to_string();
-                        self.push_recent_path(path_str.clone());
-                        match std::mem::replace(&mut save.recent_bytes, RecentSaveBytes::None) {
-                            RecentSaveBytes::Bytes(bytes) => self.store_web_recent(&path_str, &bytes),
-                            RecentSaveBytes::Forget => self.forget_web_recent(&path_str),
-                            RecentSaveBytes::None => {}
-                        }
+                        // A hosted Save As the page will answer: it may name the file it stored the document in.
+                        let awaits_host = save.save_as && picked.records_file() && self.services.take_host_saves.is_some();
+                        self.keep_saved_recent(&mut save, path.to_string_lossy().to_string(), awaits_host);
                     } else if matches!(save.recent_bytes, RecentSaveBytes::Forget) {
-                        self.forget_web_recent(&save.name);
+                        let forget_key = save.recent_key.as_deref().unwrap_or(&save.name);
+                        self.forget_web_recent(forget_key);
                     }
                 }
             } else if save.marked_saved && save.document == current {
@@ -527,6 +524,46 @@ impl WordApp {
             {
                 self.status(e);
             }
+        }
+    }
+
+    /// The Recent entry and browser-stored bytes of a save that settled as the file `path`.
+    /// `awaits_host`: a hosted Save As whose page may still name the file it stored it in
+    /// ([`Self::poll_host_saves`]).
+    fn keep_saved_recent(&mut self, save: &mut SaveInFlight, path: String, awaits_host: bool) {
+        // A Save As (hosted, or a standalone download) made the document its own file: it is no
+        // longer the host source it was opened or reopened as, so a later Encrypt forgets this
+        // file's cached bytes rather than the source's.
+        let recent_key = if save.save_as {
+            self.doc_recent_keys.remove(&save.document);
+            self.host_file_names.remove(&save.document);
+            path.clone()
+        } else {
+            save.recent_key.clone().unwrap_or_else(|| path.clone())
+        };
+        if recent_key != path {
+            let name = self.host_file_names.get(&save.document).cloned().unwrap_or_else(|| path.clone());
+            self.ui.recent_names.insert(recent_key.clone(), name);
+        }
+        self.push_recent_path(recent_key.clone());
+        let bytes = std::mem::replace(&mut save.recent_bytes, RecentSaveBytes::None);
+        match &bytes {
+            RecentSaveBytes::Bytes(bytes) => self.store_web_recent(&recent_key, bytes),
+            RecentSaveBytes::Forget => self.forget_web_recent(&recent_key),
+            RecentSaveBytes::None => {}
+        }
+        // Until the page names the file, the newest bytes saved under this name go with the entry
+        // it names.
+        if awaits_host {
+            self.host_file_waits.insert(save.document, HostFileWait { ticket: save.ticket.0, path, bytes });
+        } else if let Some(wait) = self.host_file_waits.get_mut(&save.document)
+            && wait.path == recent_key
+            && !matches!(bytes, RecentSaveBytes::None)
+        {
+            wait.bytes = bytes;
+        }
+        if self.services.store_recent.is_some() {
+            let _ = self.flush_prefs();
         }
     }
 
@@ -850,15 +887,34 @@ impl WordApp {
         }
         let mut placed_picture = false;
         for file in files {
-            if self.open_dropped_file(file, &mut placed_picture).is_ok() {
+            if self.open_dropped_file(file, None, &mut placed_picture).is_ok() {
                 self.ui.backstage = false;
             }
         }
     }
 
-    /// Route one dropped file by its kind: picture, recipient list, spreadsheet, font, else a
-    /// document. A file with bytes (the web) is passed as data; one with a path is read from it.
-    fn open_dropped_file(&mut self, file: &DroppedFile, placed_picture: &mut bool) -> Result<Value, String> {
+    /// Web: open files sent by a hosting page (`<app>:open`), preserving any stable `source_id`
+    /// (such as a Drive file ID) separately from the display filename.
+    pub(crate) fn poll_host_opens(&mut self) {
+        if self.modal_open() {
+            return;
+        }
+        let opens = match &self.services.take_host_opens {
+            Some(take) => take(),
+            None => return,
+        };
+        let mut placed_picture = false;
+        for open in opens {
+            let file = DroppedFile { path: None, name: open.name, bytes: Some(open.bytes) };
+            if self.open_dropped_file(&file, open.source_id.as_deref(), &mut placed_picture).is_ok() {
+                self.ui.backstage = false;
+            }
+        }
+    }
+
+    /// Route one dropped or host-delivered file by its kind: picture, recipient list, spreadsheet,
+    /// font, else a document. A file with bytes (the web) is passed as data; one with a path is read from it.
+    fn open_dropped_file(&mut self, file: &DroppedFile, recent_key: Option<&str>, placed_picture: &mut bool) -> Result<Value, String> {
         let name = file.path.as_ref().map(|p| p.to_string_lossy().to_string()).unwrap_or_else(|| file.name.clone());
         let lower = name.to_ascii_lowercase();
         let data = file.bytes.as_ref().map(|b| wordcraft_engine::cmd::insert::base64_encode(b.as_ref()));
@@ -895,7 +951,11 @@ impl WordApp {
             *placed_picture = Self::placed_in_text(&r);
             r
         } else if data.is_some() {
-            self.run("file.open", with_data(json!({"path": name})))
+            let mut params = with_data(json!({"path": name}));
+            if let Some(key) = recent_key {
+                params["recentKey"] = json!(key);
+            }
+            self.run("file.open", params)
         } else {
             self.open_file(&name, None)
         };
@@ -905,6 +965,118 @@ impl WordApp {
             self.ui.backstage = false;
         }
         r
+    }
+
+    /// Recent storage key for the active document: its host source ID when opened with one, else
+    /// its path. `None` while it has no file.
+    pub(crate) fn current_recent_key(&self) -> Option<String> {
+        let path = self.session.path.as_ref()?;
+        Some(self.doc_recent_keys.get(&self.session.document_id()).cloned().unwrap_or_else(|| path.to_string_lossy().into_owned()))
+    }
+
+    /// Put the active document at the front of Recent under [`Self::current_recent_key`]. A
+    /// host-keyed entry gets its display name back when Remove, Clear or eviction dropped it, so the
+    /// entry put back never shows, or reopens as, the raw source ID. `false` when no file is open.
+    pub(crate) fn push_current_recent(&mut self) -> bool {
+        let Some(path) = self.session.path.as_ref() else {
+            return false;
+        };
+        let document = self.session.document_id();
+        let key = match self.doc_recent_keys.get(&document) {
+            Some(key) => {
+                if !self.ui.recent_names.contains_key(key) {
+                    let name = self.host_file_names.get(&document).cloned().unwrap_or_else(|| path.to_string_lossy().into_owned());
+                    self.ui.recent_names.insert(key.clone(), name);
+                }
+                key.clone()
+            }
+            None => path.to_string_lossy().into_owned(),
+        };
+        self.push_recent_path(key);
+        true
+    }
+
+    /// Web: the page's answers to hosted Save As saves (`<app>:saved`, [`crate::HostSaved`]). An
+    /// answer that names the file the page stored the document in (its `sourceId`, as
+    /// `<app>:open` sends one) keys the document's Recent entry by it from then on, under the
+    /// page's name for that file. A new document the page stored as `Alpha.docx` is then no longer
+    /// the `Document1.docx` every new document starts as, so two of them never share, or
+    /// overwrite, one Recent entry (GEOAPP-2213). The document keeps its own name, which the page
+    /// matches its later saves by.
+    pub(crate) fn poll_host_saves(&mut self) {
+        let answers = match &self.services.take_host_saves {
+            Some(take) => take(),
+            None => return,
+        };
+        for answer in answers {
+            let Some(document) = self.host_file_waits.iter().find(|(_, wait)| wait.ticket == answer.ticket).map(|(document, _)| *document) else {
+                continue;
+            };
+            let Some(wait) = self.host_file_waits.remove(&document) else { continue };
+            let Some(key) = answer.source_id.as_deref().and_then(crate::prefs::clean_recent_key) else { continue };
+            // Only while the document is still the file that save made: Compare, Rename or a
+            // later Save As (which waits under its own ticket) leave it another.
+            let path = if document == self.session.document_id() {
+                self.session.path.clone()
+            } else {
+                self.session.with_document(document, |s| s.path.clone()).ok().flatten()
+            };
+            if path.as_deref() != Some(std::path::Path::new(&wait.path)) {
+                continue;
+            }
+            let name = answer.name.unwrap_or_else(|| wait.path.clone());
+            self.doc_recent_keys.insert(document, key.clone());
+            if name == wait.path {
+                self.host_file_names.remove(&document);
+            } else {
+                self.host_file_names.insert(document, name.clone());
+            }
+            self.ui.recent_names.insert(key.clone(), name);
+            // The entry the save left under the document's own name was this document's, unless
+            // another open document is still that file.
+            if self.find_open_recent(&wait.path).is_none() {
+                self.ui.recent.retain(|k| *k != wait.path);
+                self.forget_web_recent(&wait.path);
+            }
+            self.push_recent_path(key.clone());
+            match wait.bytes {
+                RecentSaveBytes::Bytes(bytes) => self.store_web_recent(&key, &bytes),
+                RecentSaveBytes::Forget => self.forget_web_recent(&key),
+                RecentSaveBytes::None => {}
+            }
+            if self.services.store_recent.is_some() {
+                let _ = self.flush_prefs();
+            }
+        }
+    }
+
+    /// Path/filename passed to `file.open` for recent entry `key`.
+    pub(crate) fn recent_open_path(&self, key: &str) -> String {
+        self.ui.recent_names.get(key).cloned().unwrap_or_else(|| key.to_string())
+    }
+
+    /// Display filename shown on Backstage Recent rows and user messages for recent entry `key`.
+    pub(crate) fn recent_row_name(&self, key: &str) -> String {
+        self.ui
+            .recent_names
+            .get(key)
+            .cloned()
+            .unwrap_or_else(|| std::path::Path::new(key).file_name().map_or_else(|| key.to_string(), |n| n.to_string_lossy().into_owned()))
+    }
+
+    /// Find an already-open document matching recent entry `key` without confusing distinct host
+    /// source IDs (or local files) that share the same display filename. Only a document still in
+    /// its file counts: `tools.compare` can leave an untitled result in place of a host-keyed one.
+    pub(crate) fn find_open_recent(&self, key: &str) -> Option<u64> {
+        let documents = self.session.documents();
+        if let Some(doc) = documents.iter().find(|doc| doc.path.is_some() && self.doc_recent_keys.get(&doc.id).is_some_and(|k| k.as_str() == key)) {
+            return Some(doc.id);
+        }
+        if self.ui.recent_names.contains_key(key) {
+            return None;
+        }
+        let target = std::path::Path::new(key);
+        documents.iter().find(|doc| !self.doc_recent_keys.contains_key(&doc.id) && doc.path.as_deref() == Some(target)).map(|doc| doc.id)
     }
 
     /// Move `path` to the front of the Recent list, evicting any entries past `MAX_RECENT`.
@@ -917,6 +1089,7 @@ impl WordApp {
         if self.ui.recent.len() > MAX_RECENT {
             let evicted: Vec<String> = self.ui.recent.drain(MAX_RECENT..).collect();
             for old in evicted {
+                self.ui.recent_names.remove(&old);
                 self.forget_web_recent(&old);
             }
         }
@@ -998,17 +1171,25 @@ impl WordApp {
             match event {
                 RecentOpenEvent::Inventory(keys) => {
                     let stored: std::collections::HashSet<String> = keys.into_iter().collect();
-                    self.ui.recent.retain(|p| {
-                        stored.contains(p) || self.stored_web_recent.contains(p) || self.session.find_open(std::path::Path::new(p)).is_some()
-                    });
-                    let orphans: Vec<String> = stored
-                        .into_iter()
-                        .filter(|key| {
-                            !self.ui.recent.contains(key)
-                                && !self.stored_web_recent.contains(key)
-                                && self.session.find_open(std::path::Path::new(key)).is_none()
-                        })
+                    let kept: Vec<String> = self
+                        .ui
+                        .recent
+                        .iter()
+                        .filter(|p| stored.contains(p.as_str()) || self.stored_web_recent.contains(p.as_str()) || self.find_open_recent(p).is_some())
+                        .cloned()
                         .collect();
+                    self.ui.recent = kept;
+                    self.ui.recent_names.retain(|k, _| self.ui.recent.contains(k));
+                    let mut orphans: Vec<String> = stored
+                        .into_iter()
+                        .filter(|key| !self.ui.recent.contains(key) && !self.stored_web_recent.contains(key) && self.find_open_recent(key).is_none())
+                        .collect();
+                    if !orphans.is_empty()
+                        && let Some(reload) = &self.services.reload_recent_keys
+                    {
+                        let live = reload();
+                        orphans.retain(|key| !live.contains(key));
+                    }
                     for key in orphans {
                         self.forget_web_recent(&key);
                     }
@@ -1019,9 +1200,9 @@ impl WordApp {
                     }
                     self.pending_recent_open = None;
                     self.stored_web_recent.insert(path.clone());
-                    if self.session.find_open(std::path::Path::new(&path)).is_some() {
-                        match self.open_file(&path, None) {
-                            Ok(_) => {
+                    if let Some(doc_id) = self.find_open_recent(&path) {
+                        match self.show_document(doc_id) {
+                            Ok(()) => {
                                 self.backstage_state.open_error = None;
                                 self.ui.backstage = false;
                                 self.canvas.focus_page_after_pass();
@@ -1030,9 +1211,14 @@ impl WordApp {
                         }
                         continue;
                     }
+                    let open_path = self.recent_open_path(&path);
                     let data = wordcraft_engine::cmd::insert::base64_encode(&bytes);
+                    let mut params = json!({"path": open_path, "data": data});
+                    if path != open_path {
+                        params["recentKey"] = json!(path);
+                    }
                     self.opening_from_recent_store = true;
-                    let result = self.run("file.open", json!({"path": path, "data": data}));
+                    let result = self.run("file.open", params);
                     self.opening_from_recent_store = false;
                     match result {
                         Ok(v) if v.get("pending").and_then(Value::as_str) == Some("password") => {
@@ -1054,8 +1240,9 @@ impl WordApp {
                         continue;
                     }
                     self.pending_recent_open = None;
+                    let display = self.recent_row_name(&path);
                     let reason = tl!("this document isn't stored in this browser. Open it again from your files.");
-                    let msg = self.report_open_failure(&path, reason);
+                    let msg = self.report_open_failure(&display, reason);
                     self.backstage_state.open_error = Some(msg);
                 }
                 RecentOpenEvent::Failed { id, path, error } => {
@@ -1063,7 +1250,8 @@ impl WordApp {
                         continue;
                     }
                     self.pending_recent_open = None;
-                    let msg = self.report_open_failure(&path, &error);
+                    let display = self.recent_row_name(&path);
+                    let msg = self.report_open_failure(&display, &error);
                     self.backstage_state.open_error = Some(msg);
                 }
             }

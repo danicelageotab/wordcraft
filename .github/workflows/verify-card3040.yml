@@ -1,9 +1,9 @@
 # Throwaway verification of the GEOAPP-2199 watermark fix as it will ship: wordcraft#39 + wordcraft#37
 # (craft-libs pin/web-host sourceId) + craft-libs pinned to neilcawse/craft-libs#15 head + the bridge test.
 # Lives only on this WIP branch; not for merge. Run 2 (48484729106) passed fmt, native workspace clippy,
-# xtask layers, xtask wasm and the tests; this run is the lockfile and the wasm clippy of wordcraft-web on
+# xtask layers, xtask wasm and the tests; this run is the lockfile, the wasm clippy of wordcraft-web on
 # the toolchain the earlier wasm verification used (stable 1.100's drop_non_drop fires in crates/fonts,
-# which this branch doesn't change).
+# which this branch doesn't change), and the negative control (run 2's broke on a duplicated lock entry).
 name: verify-card3040
 on:
   push:
@@ -35,3 +35,27 @@ jobs:
         run: cargo metadata --locked --format-version 1 > /dev/null
       - name: clippy wasm wordcraft-web
         run: cargo clippy --locked -p wordcraft-web --target wasm32-unknown-unknown --bins -- -D warnings
+  negative-control:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Setup
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost
+          sudo apt-get update -q
+          sudo apt-get install -y -q pkg-config libfontconfig1-dev libfreetype-dev
+          rustup toolchain install 1.99.1 --profile minimal
+          rustup default 1.99.1
+      - name: Bridge test passes with craft-libs#15
+        run: cargo test --locked -p wordcraft-docx --test it -- --exact fixtures::word_watermark_in_some_headers_stays_in_those
+      - name: Bridge test fails with pre-fix craft-libs 903677d7
+        run: |
+          sed -i 's/74b900a4bbfb969157226bbab1842b437b08f0f6/903677d71a648c7a34e8bb0065cba4c8ed0f380f/g' Cargo.toml crates/ui-egui/Cargo.toml Cargo.lock
+          cargo metadata --locked --format-version 1 > /dev/null
+          set +e
+          cargo test --locked -p wordcraft-docx --test it -- --exact fixtures::word_watermark_in_some_headers_stays_in_those > neg.log 2>&1
+          rc=$?
+          echo "NEG rc=$rc"
+          grep -E "panicked at|left:|right:|test result" neg.log | head -8
+          [ "$rc" -ne 0 ] && grep -q "panicked at" neg.log

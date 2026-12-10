@@ -145,8 +145,8 @@ fn story_label(story: &str) -> &str {
 }
 
 /// The report of `doc` as drawn by `lay` with `display` into `output`, on `pages` (0-based; `None`
-/// is every page). The watermark is checked with the page, and the pictures dropped when the
-/// document was opened are added to those that can't be decoded now, capped like each.
+/// is every page). The watermark is checked with the pages that show it, and the pictures dropped
+/// when the document was opened are added to those that can't be decoded now, capped like each.
 pub fn strict_report(
     doc: &Document,
     lay: &DocLayout,
@@ -155,8 +155,9 @@ pub fn strict_report(
     output: StrictOutput,
 ) -> StrictReport {
     let mut missing = lay.missing_glyphs(doc, display, pages.clone());
-    let any_page = lay.pages.iter().enumerate().any(|(n, _)| pages.as_ref().is_none_or(|r| r.contains(&n)));
-    if any_page && let Some(wm) = &doc.settings.watermark {
+    if let Some(wm) = &doc.settings.watermark
+        && lay.pages.iter().enumerate().any(|(n, pg)| pages.as_ref().is_none_or(|r| r.contains(&n)) && wm.on_page(pg.header_story, pg.footer_story))
+    {
         let max = match output {
             StrictOutput::Pdf => wordcraft_pdf::WATERMARK_MAX_CHARS,
             StrictOutput::Png => usize::MAX,

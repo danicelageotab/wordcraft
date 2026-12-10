@@ -385,6 +385,35 @@ fn page_picture_is_painted_behind_the_text() {
     assert_eq!(&img.pixels[0..3], &[255, 255, 255]);
 }
 
+/// GEOAPP-2199: a watermark a file had in only some headers is drawn on the pages showing one of
+/// them and not on the others (here the first page, with a header of its own); one on every
+/// page is drawn on each.
+#[test]
+fn a_watermark_in_some_headers_is_drawn_on_their_pages_only() {
+    use wordcraft_doc::{CharProps, Paragraph, PartKind, Watermark, para_block};
+    let mut d = Document::from_text("One");
+    let mut two = Paragraph::with_text("Two", CharProps::default());
+    two.props.page_break_before = Some(true);
+    d.body.push(para_block(two));
+    let first = d.add_part(PartKind::Header, vec![para_block(Paragraph::with_text("First", CharProps::default()))]);
+    let rest = d.add_part(PartKind::Header, vec![para_block(Paragraph::with_text("Rest", CharProps::default()))]);
+    (d.last_section.headers.first, d.last_section.headers.default, d.last_section.title_page) = (Some(first), Some(rest), true);
+    // Inked pixels in the middle of each page, where the watermark is and the text isn't.
+    let middle_ink = |d: &Document| {
+        let l = layout(d, &mut LayoutCache::new(), &LayoutOptions::default());
+        let pages = l.pages.iter().map(|p| render_page(d, p, 1.0, &RenderOptions::default()));
+        pages
+            .map(|img| (200..412).flat_map(|x| (300..500).map(move |y| (x, y))).filter(|&(x, y)| img.pixel(x, y)[0] < 250).count())
+            .collect::<Vec<_>>()
+    };
+    d.settings.watermark = Some(Watermark { only_in: Some([rest].into()), ..Default::default() });
+    let ink = middle_ink(&d);
+    assert!(ink.len() == 2 && ink[0] == 0 && ink[1] > 100, "{ink:?}");
+    d.settings.watermark = Some(Watermark::default());
+    let ink = middle_ink(&d);
+    assert!(ink.len() == 2 && ink.iter().all(|&n| n > 100), "{ink:?}");
+}
+
 /// Read Mode's Page Color: the reading paper replaces the document's page color and page
 /// picture on screen, in the raster and under the caret; the text keeps its color on Sepia.
 #[test]

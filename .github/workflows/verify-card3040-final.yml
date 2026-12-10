@@ -1,0 +1,42 @@
+# Throwaway verification of GEOAPP-2199 as it will ship (Asks #3040); lives only on this WIP branch, not for merge.
+# Tree: main eb8b880c + wordcraft#40 (includes #37) + wordcraft#39 + craft-libs pinned to main 70ec8e1d (#13, #15, #16)
+# + the bridge test. `gate` is upstream's own CI gate (cargo xtask ci, same inputs as ci.yml); `negative-control`
+# shows the bridge test fails at the pre-fix pin 74d7d99c (#40's) and passes at 70ec8e1d.
+name: verify-card3040-final
+on:
+  push:
+    branches: ['wip/card3040-final']
+permissions:
+  contents: read
+jobs:
+  gate:
+    uses: storytold/craft-common-actions/.github/workflows/gate.yml@main
+    with:
+      craft-fonts-ref: b076417b5880bd4154bd22f00695b1d28c6bea83
+      packages: >-
+        pkg-config libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev
+        libgtk-3-dev libfontconfig1-dev libfreetype-dev mesa-vulkan-drivers
+  negative-control:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@v4
+      - name: Setup
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q pkg-config libfontconfig1-dev libfreetype-dev
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+      - name: Bridge test passes at craft-libs 70ec8e1d
+        run: cargo test --locked -p wordcraft-docx --test it -- --exact fixtures::word_watermark_in_some_headers_stays_in_those
+      - name: Bridge test fails at pre-fix craft-libs 74d7d99c
+        run: |
+          sed -i 's/70ec8e1d3ad63a3bd99ae6c9e4b45b2950904528/74d7d99c46be34185702a05354fdc4b5595010b1/g' Cargo.toml crates/ui-egui/Cargo.toml Cargo.lock
+          set +e
+          cargo test --locked -p wordcraft-docx --test it -- --exact fixtures::word_watermark_in_some_headers_stays_in_those > neg.log 2>&1
+          rc=$?
+          echo "NEG rc=$rc"
+          grep -E "panicked at|left:|right:|test result" neg.log | head -8
+          [ "$rc" -ne 0 ] && grep -q "panicked at" neg.log

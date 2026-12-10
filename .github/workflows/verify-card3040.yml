@@ -1,6 +1,9 @@
 # Throwaway verification of the GEOAPP-2199 watermark fix as it will ship: wordcraft#39 + wordcraft#37
 # (craft-libs pin/web-host sourceId) + craft-libs pinned to neilcawse/craft-libs#15 head + the bridge test.
-# Lives only on this WIP branch; not for merge.
+# Lives only on this WIP branch; not for merge. Run 2 (48484729106) passed fmt, native workspace clippy,
+# xtask layers, xtask wasm and the tests; this run is the lockfile and the wasm clippy of wordcraft-web on
+# the toolchain the earlier wasm verification used (stable 1.100's drop_non_drop fires in crates/fonts,
+# which this branch doesn't change).
 name: verify-card3040
 on:
   push:
@@ -11,9 +14,9 @@ env:
   CARGO_TERM_COLOR: never
   CRAFT_FONTS_REF: b076417b5880bd4154bd22f00695b1d28c6bea83
 jobs:
-  lint:
+  wasm:
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
       - uses: actions/checkout@v4
@@ -26,82 +29,9 @@ jobs:
         run: |
           echo "CRAFT_FONTS_DIR=$GITHUB_WORKSPACE/craft-fonts" >> "$GITHUB_ENV"
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost
-          sudo apt-get update -q
-          sudo apt-get install -y -q pkg-config libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev libgtk-3-dev libfontconfig1-dev libfreetype-dev mesa-vulkan-drivers
-          rustup toolchain install stable --profile minimal -c clippy,rustfmt -t wasm32-unknown-unknown
-          rustup default stable
-          cargo metadata --format-version 1 > /dev/null
-          git diff --stat Cargo.lock
-          git diff Cargo.lock | head -300
-          cargo --version
-      - name: fmt
-        run: cargo fmt --all --check
-      - name: clippy workspace (native)
-        run: cargo clippy --workspace --all-targets -- -D warnings
-      - name: xtask layers
-        run: cargo xtask layers
-      - name: xtask wasm
-        run: cargo xtask wasm
+          rustup toolchain install 1.99.1 --profile minimal -c clippy -t wasm32-unknown-unknown
+          rustup default 1.99.1
+      - name: Cargo.lock is up to date
+        run: cargo metadata --locked --format-version 1 > /dev/null
       - name: clippy wasm wordcraft-web
-        run: cargo clippy -p wordcraft-web --target wasm32-unknown-unknown --bins -- -D warnings
-  tests-core:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 150
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/checkout@v4
-        with:
-          repository: storytold/craft-fonts
-          ref: ${{ env.CRAFT_FONTS_REF }}
-          path: craft-fonts
-      - uses: storytold/craft-common-actions/actions/checkout-craft-i18n@main
-      - name: Setup
-        run: |
-          echo "CRAFT_FONTS_DIR=$GITHUB_WORKSPACE/craft-fonts" >> "$GITHUB_ENV"
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost
-          sudo apt-get update -q
-          sudo apt-get install -y -q pkg-config libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev libgtk-3-dev libfontconfig1-dev libfreetype-dev mesa-vulkan-drivers
-          rustup toolchain install stable --profile minimal
-          rustup default stable
-          cargo metadata --format-version 1 > /dev/null
-          git diff --stat Cargo.lock
-          git diff Cargo.lock | head -300
-      - name: tests (doc, docx, engine, layout, pdf, render, formats)
-        run: cargo test -p wordcraft-doc -p wordcraft-docx -p wordcraft-engine -p wordcraft-layout -p wordcraft-pdf -p wordcraft-render -p wordcraft-formats
-      - name: Negative control (craft-libs pinned back to pre-fix 903677d7; bridge test must fail)
-        if: always()
-        run: |
-          sed -i 's/74b900a4bbfb969157226bbab1842b437b08f0f6/903677d71a648c7a34e8bb0065cba4c8ed0f380f/g' Cargo.toml Cargo.lock
-          set +e
-          cargo test -q -p wordcraft-docx --test it -- --exact fixtures::word_watermark_in_some_headers_stays_in_those > neg.log 2>&1
-          rc=$?
-          echo "NEG rc=$rc"
-          grep -E "panicked at|left:|right:|test result" neg.log | head -6
-          git checkout -- Cargo.toml Cargo.lock
-          [ "$rc" -ne 0 ]
-  tests-ui:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 150
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/checkout@v4
-        with:
-          repository: storytold/craft-fonts
-          ref: ${{ env.CRAFT_FONTS_REF }}
-          path: craft-fonts
-      - uses: storytold/craft-common-actions/actions/checkout-craft-i18n@main
-      - name: Setup
-        run: |
-          echo "CRAFT_FONTS_DIR=$GITHUB_WORKSPACE/craft-fonts" >> "$GITHUB_ENV"
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost
-          sudo apt-get update -q
-          sudo apt-get install -y -q pkg-config libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev libgtk-3-dev libfontconfig1-dev libfreetype-dev mesa-vulkan-drivers
-          rustup toolchain install stable --profile minimal
-          rustup default stable
-          cargo metadata --format-version 1 > /dev/null
-          git diff --stat Cargo.lock
-          git diff Cargo.lock | head -300
-      - name: ui-egui lib tests
-        run: cargo test -p wordcraft-ui-egui --lib
-      - name: wordcraft-web tests
-        run: cargo test -p wordcraft-web
+        run: cargo clippy --locked -p wordcraft-web --target wasm32-unknown-unknown --bins -- -D warnings
